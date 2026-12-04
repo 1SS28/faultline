@@ -223,7 +223,7 @@ With a `stale-read` in the plan, call `await proxy.settle()` once the agent is d
 - The proxy can't know how long a held write would have taken. The agent hears of it after about 100 ms, where with no `stale-read` it hears as soon as the server has answered. For a client that sends calls without waiting for answers, a call inside that time counts as made alongside the write and a later one as made after its failure, so a read-before-retry check can come out differently from the same plan without the `stale-read`.
 - The first call after a held write waits for the write to reach the server and be answered, so it takes that much longer.
 - The trace and report hold tool arguments and results. Treat the report file like the data it came from.
-- It has run against the test server in this repository, the official MCP memory server and GitHub's MCP server. `stale-read` has only run against the test server, with scripted agents. No one outside the project has used it.
+- It has run against the test server in this repository, the official MCP memory server and GitHub's MCP server. `stale-read` has only run against the test server. No one outside the project has used it.
 
 ## License
 

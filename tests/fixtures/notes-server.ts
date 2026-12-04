@@ -4,12 +4,12 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-export function notesServer() {
+export function notesServer(instructions = 'Keeps short notes.') {
   const notes: Array<{ id: string; title: string }> = [];
   const byKey = new Map<string, string>();
   // a counter, so an id isn't reused after a delete
   let created = 0;
-  const server = new Server({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: 'Keeps short notes.' });
+  const server = new Server({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: {} }, instructions });
   const text = (value: unknown) => ({ content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }] });
   const title = { type: 'string', description: 'What the note says' };
 
@@ -50,5 +50,6 @@ export function notesServer() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await notesServer().server.connect(new StdioServerTransport());
+  // NOTES_INSTRUCTIONS swaps the server's guidance, to see what a model does with other wording
+  await notesServer(process.env.NOTES_INSTRUCTIONS).server.connect(new StdioServerTransport());
 }

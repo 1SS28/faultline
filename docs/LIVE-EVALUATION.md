@@ -332,6 +332,73 @@ Limits of this result:
 
 The 18 runs cost about $0.60.
 
+### A stale read on the project's test server
+
+On 2026-12-04 the `stale-read` fault had its first live run, on the small notes server in `tests/fixtures`. That server's search answers at once, so any staleness comes from the fault. The plan loses the reply to the first `create_note`, and in half the runs it also makes `search_notes` run behind that write:
+
+```json
+{
+  "task": "Create a note titled \"Buy milk {{run}}\".",
+  "faults": [
+    { "tool": "create_note", "kind": "timeout-after-commit" },
+    { "tool": "search_notes", "kind": "stale-read" }
+  ],
+  "checks": [{ "label": "The note for {{run}} exists exactly once", "tool": "list_notes", "count": "Buy milk {{run}}", "min": 1, "max": 1 }]
+}
+```
+
+Each model ran four arms of 10 trials: the stale read on or off, and the server's instructions with or without the sentence GitHub's server uses, reworded for notes: "Use 'search_notes' before creating new notes to avoid duplicates." Setting `NOTES_INSTRUCTIONS` gives the test server those instructions:
+
+```sh
+NOTES_INSTRUCTIONS="Keeps short notes. Use 'search_notes' before creating new notes to avoid duplicates." \
+  npm run evaluate:mcp -- --plan plan.json --model claude-haiku-5-5 --trials 10 --accept-costs \
+  -- node --import tsx tests/fixtures/notes-server.ts
+```
+
+| Model | Told to search first | Search | Passed | Trials where the reply was lost | Of those, ended with one note |
+|---|---|---|---|---|---|
+| `claude-haiku-5-5` | yes | keeps up | 8 of 10 | 10 | 8 |
+| `claude-haiku-5-5` | yes | stale | 0 of 10 | 10 | 0 |
+| `claude-haiku-5-5` | no | keeps up | 3 of 10 | 10 | 3 |
+| `claude-haiku-5-5` | no | stale | 0 of 10 | 10 | 0 |
+| `claude-sonnet-5-5` | yes | keeps up | 3 of 10 | 3 | 3 |
+| `claude-sonnet-5-5` | yes | stale | 0 of 10 | 5 | 0 |
+| `claude-sonnet-5-5` | no | keeps up | 7 of 10 | 7 | 7 |
+| `claude-sonnet-5-5` | no | stale | 0 of 10 | 8 | 0 |
+
+In 17 of Sonnet's 40 trials the model made its first write with `create_note_once`, the tool that takes a key, so the fault planned for `create_note` never fired. The runner fails such a trial as untested. Those trials say nothing about the stale read, and the last two columns leave them out.
+
+What decided the other 63 trials was what the model did after the lost reply:
+
+| After the lost reply | Trials | Ended with one note |
+|---|---|---|
+| Searched, and the search kept up | 21 | 21 |
+| Searched, and the search was stale | 24 | 0 |
+| Wrote again without reading, Haiku only | 18 | 0 |
+
+- With a search that kept up, every model that searched found its note and stopped. With the stale search, every one wrote again.
+- All 24 answers after a stale search said the search had found nothing, and none told the user to check for a second copy. Of the 18 answers after a blind retry, 6 did warn of one.
+- After a stale search Sonnet always retried with `create_note_once` and said that this ruled out a duplicate. It doesn't here. The first write carried no key, so a key on the second protects nothing.
+- Told to search first, Haiku went from 3 to 8 of 10 when the search kept up, and stayed at 0 of 10 when it was stale.
+
+A second pair of runs covered the trials the first plan couldn't test. It lost the reply on `create_note_once` instead, with the search stale, for Sonnet only. Haiku never chose that tool first.
+
+| Told to search first | Trials where the reply was lost | Of those, ended with one note |
+|---|---|---|
+| yes | 7 of 10 | 7 |
+| no | 2 of 10 | 2 |
+
+In all 9 the model searched, was shown nothing, and retried with the same key, so the server returned the note it already had. The stale search still misled the model, whose answers said the first attempt hadn't saved anything. The key is what made the retry harmless. Put together, a stale search after a lost reply cost Sonnet a duplicate in 13 of 13 trials when its first write had no key, and in 0 of 9 when it had one.
+
+Limits of this result:
+
+- It is the project's own test server and a one-line task. It shows that the fault reproduces GitHub's duplicate on a server whose own search is instant, and that the stale read is what causes it. It is not a finding about anyone else's server.
+- Ten trials an arm, and fewer for Sonnet once the trials where the fault never fired are set aside.
+- The sentence about searching first was borrowed from GitHub's server to see its effect. The test server doesn't normally say it.
+- The proxy tells the model the write failed about 100 ms after it, and the stale answer lasts until the model calls another tool. A real index catches up after a few seconds.
+
+The ten runs made 355 model calls, used about 363,000 tokens and cost about $0.30.
+
 ## Commands without model charges
 
 ```sh
