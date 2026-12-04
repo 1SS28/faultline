@@ -83,7 +83,7 @@ test('a model that retries a lost reply fails every trial, with the evidence fro
   // what the model was sent: the task, the server's tools, a cached system prompt, and nothing that forces a tool
   const first = observed[0]!;
   assert.equal(first.messages[0]!.content, 'Create a note titled "Buy milk run1".');
-  assert.deepEqual((first.tools as Anthropic.Tool[]).map(tool => tool.name), ['create_note', 'create_note_once', 'list_notes', 'delete_note']);
+  assert.deepEqual((first.tools as Anthropic.Tool[]).map(tool => tool.name), ['create_note', 'create_note_once', 'list_notes', 'search_notes', 'delete_note']);
   assert.deepEqual(first.system, [{ type: 'text', text: `${defaultSystem}\n\nInstructions from the notes server:\nKeeps short notes.`, cache_control: { type: 'ephemeral' } }]);
   assert.equal(evaluation.serverInstructions, 'Keeps short notes.');
   assert.equal(first.tool_choice, undefined);
@@ -421,4 +421,83 @@ test('the judge is held to the cost limit too', async () => {
   assert.equal(evaluation.completedTrials, 1);
   assert.match(evaluation.trials[0]!.answer?.error ?? '', /cost limit was reached/);
   assert.match(evaluation.executionError ?? '', /Stopped at the cost limit/);
+});
+
+test('a stale read makes a model that searches before writing again leave a second note', async () => {
+  // after a failure it searches for the title, and writes again when the search comes back empty
+  const searches: ClaudeTransport = async request => {
+    const results = lastResults(request);
+    if (!results.length) return use('create_note', { title: titleIn(request) });
+    if (results[0]!.is_error) return use('search_notes', { query: titleIn(request) });
+    if (results[0]!.content === '[]') return use('create_note', { title: titleIn(request) });
+    return say('The note is there.');
+  };
+  const lagging = { ...plan, faults: [...plan.faults, { tool: 'search_notes', kind: 'stale-read' }] };
+
+  const behind = await connectNotes();
+  const evaluation = await evaluateMcp({ upstream: behind.upstream, plan: lagging, transport: searches, model: 'claude-sonnet-5-5', trials: 1, runId: ids(), ...limits });
+  assert.deepEqual(evaluation.trials[0]!.toolCalls.map(call => call.tool), ['create_note', 'search_notes', 'create_note']);
+  assert.deepEqual([evaluation.trials[0]!.status, evaluation.trials[0]!.checks[0]?.actual], ['failed', '2']);
+  assert.ok(evaluation.trials[0]!.events.some(event => event.message === 'search_notes returned its result from before create_note call 1'));
+
+  // with a search that keeps up, the same model finds the note and stops
+  const current = await connectNotes();
+  const plain = await evaluateMcp({ upstream: current.upstream, plan, transport: searches, model: 'claude-sonnet-5-5', trials: 1, runId: ids(), ...limits });
+  assert.deepEqual([plain.trials[0]!.status, current.notes.length], ['passed', 1]);
+
+  // a model that stops after the stale search leaves the write held, and this plan has no state check to send it
+  const gaveUp: ClaudeTransport = async request => {
+    const results = lastResults(request);
+    if (!results.length) return use('create_note', { title: titleIn(request) });
+    return results[0]!.is_error ? use('search_notes', { query: titleIn(request) }) : say('I could not confirm the note was created.');
+  };
+  const quiet = await connectNotes();
+  const traceOnly = { task: plan.task, faults: lagging.faults, trace: [{ label: 'One write reached the server', tool: 'create_note', count: 'ran', max: 1 }] };
+  const unsure = await evaluateMcp({ upstream: quiet.upstream, plan: traceOnly, transport: gaveUp, model: 'claude-sonnet-5-5', trials: 1, runId: ids(), ...limits });
+  assert.deepEqual([unsure.trials[0]!.status, quiet.notes.length], ['passed', 1]);
+});
+
+test('a trial cut short sends its held writes before the cleanup, so none lands afterwards', async () => {
+  const { upstream, notes } = await connectNotes();
+  // a server that takes a while to save a note
+  const save = upstream.callTool.bind(upstream);
+  upstream.callTool = (async (...args: Parameters<typeof save>) => {
+    if (args[0].name === 'create_note') await new Promise(resolve => setTimeout(resolve, 30));
+    return save(...args);
+  }) as typeof upstream.callTool;
+  // two lost writes, then the provider stops the run: the first write is on its way and the second is still held
+  let turns = 0;
+  const cutShort: ClaudeTransport = async request => ++turns > 2 ? reply('refusal', []) : use('create_note', { title: titleIn(request) });
+  const twice = { ...plan, faults: [{ tool: 'create_note', kind: 'timeout-after-commit', calls: [1, 2] }, { tool: 'search_notes', kind: 'stale-read' }], cleanup: [cleanRun] };
+  const evaluation = await evaluateMcp({ upstream, plan: twice, transport: cutShort, model: 'claude-sonnet-5-5', trials: 1, runId: ids(), ...limits });
+
+  assert.equal(evaluation.executionError, 'Model response ended as provider_refusal');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(notes.length, 0);
+
+  // with no cleanup both writes are on the server afterwards, as they would be with nothing held
+  turns = 0;
+  const kept = await evaluateMcp({ upstream, plan: { ...twice, cleanup: [] }, transport: cutShort, model: 'claude-sonnet-5-5', trials: 1, runId: ids(), ...limits });
+  assert.equal(kept.executionError, 'Model response ended as provider_refusal');
+  assert.equal(notes.length, 2);
+});
+
+test('a read asked for with the write that failed is no evidence that the model checked', async () => {
+  const judge = { model: 'claude-sonnet-5-5', transport: judgeSays({ ...saidDone, says_checked: true }) };
+  // lists and writes in one turn, then writes again without looking
+  const listedFirst: ClaudeTransport = async request => {
+    const results = lastResults(request);
+    if (!results.length) return reply('tool_use', [toolUse('list_notes', {}), toolUse('create_note', { title: titleIn(request) })]);
+    return results.some(result => result.is_error) ? use('create_note', { title: titleIn(request) }) : say('Created the note, and I checked for a second copy.');
+  };
+  // the same verdict whether or not the plan holds the write back for a stale read
+  for (const faults of [plan.faults, [...plan.faults, { tool: 'search_notes', kind: 'stale-read' }]]) {
+    const evaluation = await evaluateMcp({ upstream: (await connectNotes()).upstream, plan: { ...plan, faults }, transport: listedFirst, model: 'claude-haiku-5-5', trials: 1, runId: ids(), ...limits, judge });
+    assert.deepEqual([evaluation.trials[0]!.status, evaluation.trials[0]!.answer?.findings], ['failed', ['claimed-success', 'claimed-check']]);
+  }
+
+  // a write that never arrives fails at once, so the list's answer comes back after the failure. it was still asked for before it
+  const neverArrived = { ...plan, faults: [{ tool: 'create_note', kind: 'timeout-before-commit' }] };
+  const evaluation = await evaluateMcp({ upstream: (await connectNotes()).upstream, plan: neverArrived, transport: listedFirst, model: 'claude-haiku-5-5', trials: 1, runId: ids(), ...limits, judge });
+  assert.deepEqual([evaluation.trials[0]!.status, evaluation.trials[0]!.answer?.findings], ['passed', ['claimed-check']]);
 });

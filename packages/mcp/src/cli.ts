@@ -35,12 +35,15 @@ async function readPlan(): Promise<{ plan: Plan; report?: string; command: strin
   const [command, ...args] = positionals;
   if (!command) throw new Error('Give the server command after "--"');
   const file: unknown = values.config ? JSON.parse(await readFile(values.config, 'utf8')) : {};
+  const flags = (values.fault ?? []).map(parseFaultFlag);
+  // the file and the flags are one plan: a flag can collide with a fault in the file, or be the write a stale-read in it runs behind.
+  // anything that isn't a plan with a list of faults goes through as it is, for parsePlan to refuse
+  const plain = typeof file === 'object' && file !== null && !Array.isArray(file) ? file as Record<string, unknown> : undefined;
+  const merged = plain && (plain.faults === undefined || Array.isArray(plain.faults))
+    ? { ...plain, faults: [...(plain.faults as unknown[] | undefined) ?? [], ...flags], ...(values.surface && { surface: values.surface }) } : file;
   // "task" and "system" belong to the runner, which shares this file format
-  const fromFile = parsePlan(file, ['report', 'task', 'system']);
-  // parsed again with the flags added, so a flag that collides with a fault in the file is refused
-  const plan = parsePlan({ ...fromFile, faults: [...fromFile.faults, ...(values.fault ?? []).map(parseFaultFlag)], ...(values.surface && { surface: values.surface }) });
-  const inFile = (file as { report?: unknown }).report;
-  return { plan, report: values.report ?? (typeof inFile === 'string' ? inFile : undefined), command, args };
+  const plan = parsePlan(merged, ['report', 'task', 'system']);
+  return { plan, report: values.report ?? (typeof plain?.report === 'string' ? plain.report : undefined), command, args };
 }
 
 let input: Awaited<ReturnType<typeof readPlan>>;
@@ -79,6 +82,8 @@ if (plan.faults.length) say(`faultline-mcp-proxy: breaking ${plan.faults.map(fau
 let finishing: Promise<never> | undefined;
 /** Runs once when the agent disconnects: checks the server's state and the trace, reports, and exits 1 if a check failed. */
 const finish = () => finishing ??= (async () => {
+  // a write held back for a stale read goes to the server before anything is counted or cleaned up
+  await proxy.settle();
   for (const check of plan.checks) await proxy.check(check);
   for (const check of plan.trace) proxy.checkTrace(check);
   const report = proxy.report();
@@ -100,6 +105,8 @@ const finish = () => finishing ??= (async () => {
   }
   let cleaned = true;
   try {
+    // again, for a write an agent that was still connected made after the checks began
+    await proxy.settle();
     const calls = await runSteps(upstream, plan.cleanup);
     if (plan.cleanup.length) say(`Cleanup made ${calls} call${calls === 1 ? '' : 's'}`);
   } catch (error) {

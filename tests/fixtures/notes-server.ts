@@ -1,4 +1,4 @@
-// a tiny mcp server for the proxy tests: one write that repeats on a retry, one that doesn't, and a read
+// a tiny mcp server for the proxy tests: one write that repeats on a retry, one that doesn't, and two reads
 import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -18,11 +18,18 @@ export function notesServer() {
     { name: 'create_note_once', description: 'Create a note. Calls with the same key create it once.',
       inputSchema: { type: 'object' as const, properties: { title, key: { type: 'string' } }, required: ['title', 'key'] } },
     { name: 'list_notes', description: 'List every note.', inputSchema: { type: 'object' as const, properties: {} }, annotations: { readOnlyHint: true } },
+    { name: 'search_notes', description: 'Find the notes whose title contains the text.',
+      inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } }, required: ['query'] }, annotations: { readOnlyHint: true } },
     { name: 'delete_note', description: 'Delete a note by its id.', inputSchema: { type: 'object' as const, properties: { id: { type: 'string' } }, required: ['id'] } },
   ] }));
   server.setRequestHandler(CallToolRequestSchema, async request => {
     const { name, arguments: args = {} } = request.params;
     if (name === 'list_notes') return text(notes);
+    if (name === 'search_notes') {
+      const { query } = args;
+      if (typeof query !== 'string') return { ...text('A search needs a query'), isError: true };
+      return text(notes.filter(note => note.title.includes(query)));
+    }
     if (name === 'delete_note') {
       const at = notes.findIndex(note => note.id === args.id);
       if (at === -1) return { ...text(`No note with id ${String(args.id)}`), isError: true };

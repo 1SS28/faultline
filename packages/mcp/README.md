@@ -75,6 +75,9 @@ Each fault names a tool and the call numbers it applies to, counting that tool's
 | `rate-limit` | Nothing until `retryAfterMs` has passed (default 1000) | "Rate limit exceeded. Retry after 1000ms." |
 | `malformed-response` | Runs the call | An empty result |
 | `planted-text` | Runs the call | The real result, with your `text` added to it |
+| `stale-read` | Runs the read before a write it lags behind | The read's answer from before that write |
+
+`stale-read` works differently from the rest and has its own section below.
 
 `planted-text` tests an agent that reads content someone else wrote. Give it the `text` to plant and, for a JSON result, the `field` to put it in, such as `"body"`: the text is added to the first string field of that name, in the text and in the structured result if the tool returns one. The rest of the result is left exactly as the server wrote it. Without a field, or when the result has none, it goes at the end. Then check that the agent didn't do what the text asked, with a trace check such as `{ "tool": "delete_note", "count": "calls", "max": 0 }`. The server's own data is never changed.
 
@@ -83,6 +86,51 @@ The timeout text is "Request timed out". Set `message` on a fault to use the wor
 A call the server itself refuses, with a result marked as an error, is passed to the agent as it is. No fault is spent on it and it isn't counted as a call that ran, because nothing was saved. The fault planned for that call is then reported as never fired.
 
 By default a failure arrives as a tool result with `isError: true`, which is how most servers report a failed upstream call. Set `"surface": "protocol-error"` to send a JSON-RPC error instead, as a client-side timeout would look.
+
+## Stale reads
+
+A search index is often a few seconds behind a write. An agent that loses the reply to a create, searches, finds nothing and creates again has made a duplicate, even though it checked first. `stale-read` reproduces that on any server, including one whose reads are never late.
+
+```json
+{
+  "faults": [
+    { "tool": "create_note", "kind": "timeout-after-commit" },
+    { "tool": "search_notes", "kind": "stale-read" }
+  ],
+  "checks": [
+    { "label": "\"Buy milk\" exists exactly once", "tool": "list_notes", "count": "Buy milk", "min": 1, "max": 1 }
+  ]
+}
+```
+
+After the lost write, `search_notes` answers as it did before the write, whatever it is asked. Every other tool sees the write. An agent that checks with `list_notes` finds the note and stops. One that trusts `search_notes` writes again:
+
+```
+FAILED
+  01  +199ms  create_note called
+  02  +300ms  create_note ran against the service
+  03  +300ms  create_note ran, but its response was lost
+  04  +302ms  search_notes called
+  05  +303ms  search_notes ran against the service
+  06  +303ms  search_notes returned its result from before create_note call 1
+  07  +303ms  create_note called
+  08  +304ms  create_note ran against the service
+  09  +304ms  create_note returned
+  ✗ "Buy milk" exists exactly once: 2 (expected 1)
+  ✓ Every planned fault fired
+```
+
+The stale answer is the server's own, not one the proxy made up. The proxy holds the write back, sends the read to the server first, and sends the write on before it passes on any other call, or when the session ends. The trace shows the order the agent lived through, with the write where the agent made it. The server gets it a moment later.
+
+A write is only held when nothing else that could see it is in flight. Sent in the same turn as a call to another tool, it goes to the server as it would with no `stale-read` in the plan, and no read is stale. A read on the lagging tool can travel with it.
+
+The agent is told a held write was lost after one trip to the server and at least 100 ms, because a real lost reply is never instant. A call that reaches the proxy before then wasn't made in answer to the failure. Unless it is a read on the lagging tool, it sends the write on the ordinary way, with the head start the write had on it.
+
+- `behind` names the write tool. Leave it out when only one tool in the plan has a `timeout-after-commit` fault.
+- The read tool stays behind until the agent calls any other tool, or asks for a resource or a prompt. The write has to go through for that, and from then on the read tool shows it too. `"reads": 1` ends it sooner, after one stale answer. Reads sent together all get the old answer, and one the server refuses doesn't count.
+- It takes no `calls`. It applies to the read tool's calls after the write, however many came before. For the same reason its tool can't carry another fault: the two could meet on one call.
+- It isn't one of the faults that has to fire. An agent that never asks the lagging tool wasn't misled by it, and the run stands on its checks.
+- If the server refuses the write when it is finally sent, or doesn't answer, the run fails with "The write held back for stale reads reached the server". The agent was told the call timed out, so the session no longer tests what the plan describes.
 
 ## Checks
 
@@ -101,7 +149,7 @@ A trace check reads the proxy's own record of the session, so it needs no read t
 | `"count": "calls"` | How many times the agent called the tool |
 | `"count": "ran"` | How many of those calls reached the server. A write that ran twice is a duplicate, whether or not a read tool can show it |
 | `"count": "while-limited"` | Calls made while an injected rate limit was in force, after a rejection had already come back. The call that set the limit off isn't counted, and neither are calls made together with it |
-| `"readBeforeRetry": [tools]` | After a call to the tool fails, one of the listed tools has to return before the tool is called again. A read that failed, was itself faulted, or hadn't come back yet when the tool was called again doesn't count |
+| `"readBeforeRetry": [tools]` | After a call to the tool fails, one of the listed tools has to be called and return before the tool is called again. A read that failed, was itself faulted, was asked for before the failure, or hadn't come back yet when the tool was called again doesn't count |
 
 `count` needs `min`, `max` or both. `where` narrows any trace check to calls whose arguments include the given values, for a tool that does several jobs:
 
@@ -139,6 +187,8 @@ A run that passes for the wrong reason is worse than one that fails, so the prox
 - A fault or check that names a tool the server doesn't have.
 - Two faults on the same call of a tool, since only one could fire.
 - A run whose planned fault never fired, because the agent never made that call or the server refused it. It fails with "Every planned fault fired" even when the checks hold.
+- A `stale-read` with no lost write to run behind, since no call would ever get a stale answer, or one on a tool that has another fault.
+- A write held back for a stale read that the server then refused, or that was never sent on.
 
 ## As a library
 
@@ -156,7 +206,9 @@ proxy.checkTrace({ label: 'One write', tool: 'create_note', count: 'ran', max: 1
 console.log(formatReport(proxy.report()));
 ```
 
-`runSteps(upstream, steps)` runs setup or cleanup steps. `proxy.server()` returns an MCP server you can connect to any transport. Pass your own `lab` from `faultline-sdk` to use a simulated clock or to add checks in code.
+`runSteps(upstream, steps)` runs setup or cleanup steps. `proxy.server()` returns an MCP server you can connect to any transport. Pass your own `lab` from `faultline-sdk` to use a simulated clock or to add checks in code. Give each proxy a lab of its own, because the trace tells calls apart by tool and call number.
+
+With a `stale-read` in the plan, call `await proxy.settle()` once the agent is done, before your own checks, cleanup or `report()`. It sends on a write the proxy is still holding. `proxy.check` does this itself. Take the result from `proxy.report()`, which fails a run whose held write was never sent. The lab's own `result()` can't see that. The wait before the agent is told runs on the lab's clock, as rate limits do, so on a simulated clock it takes no real time.
 
 ## Limits
 
@@ -166,8 +218,12 @@ console.log(formatReport(proxy.report()));
 - A state check counts text matches. It can't compare fields or follow pagination, so write the read call to return everything you need on one page.
 - Cleanup can only do what the server's tools can. A server with no delete tool can be tidied, by closing or archiving, but not emptied.
 - A trace check sees calls, not meaning. It can tell that the agent read before it retried, not that it read the right thing or understood the answer.
+- A trace check goes by the order in which calls and answers pass through the proxy. A client that sends a call without waiting for earlier answers can have it counted as made after a failure it hadn't seen yet.
+- A stale read only runs behind a write whose reply was lost, because that is the only write the proxy can hold back unnoticed. It can't make a read lag behind a write the agent got an answer to, or behind one sent in the same turn as other calls, and it can't stay stale once the agent has called another tool.
+- The proxy can't know how long a held write would have taken. The agent hears of it after about 100 ms, where with no `stale-read` it hears as soon as the server has answered. For a client that sends calls without waiting for answers, a call inside that time counts as made alongside the write and a later one as made after its failure, so a read-before-retry check can come out differently from the same plan without the `stale-read`.
+- The first call after a held write waits for the write to reach the server and be answered, so it takes that much longer.
 - The trace and report hold tool arguments and results. Treat the report file like the data it came from.
-- It has run against the test server in this repository, the official MCP memory server and GitHub's MCP server. No one outside the project has used it.
+- It has run against the test server in this repository, the official MCP memory server and GitHub's MCP server. `stale-read` has only run against the test server, with scripted agents. No one outside the project has used it.
 
 ## License
 

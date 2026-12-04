@@ -22,7 +22,7 @@ So the next few months go to two things in this order: results other people can 
 5. **Remote MCP servers.** The proxy only speaks stdio. Many production servers are reached over HTTP, so this is the largest gap in what the tool can test.
 6. **A second model provider in the MCP runner.** It drives Claude models only. The OpenAI adapter exists for the refund scenarios and has never made a live call. Results on one provider invite the question of whether the failure is the model's or the tool's.
 7. **Failures that arrive late.** Today the failure reaches the agent the moment the write lands, which is the worst case for a read that lags. A delay option makes the test match a real timeout.
-8. **A stale-read fault.** GitHub's duplicate came from a search that was a few seconds behind. A fault that serves a read tool's previous result would reproduce that on any server, without depending on the server's own timing.
+8. **A stale-read fault.** Built 2026-12-04, see `packages/mcp/README.md`. GitHub's duplicate came from a search that was a few seconds behind, and this reproduces that on any server without depending on the server's own timing. The proxy holds the lost write back and sends the read first, instead of replaying an earlier result as first planned: in the saved GitHub runs, only 3 of the 31 trials that searched after the lost write had made the same search before it. No live model has run it yet.
 9. **A survey of MCP servers.** Run the lost-reply plan against the most used servers that have write tools, and publish which ones protect against a repeated write. Most of it needs no model, so it is cheap, and it is the clearest demonstration of what the tool is for.
 
 ## Later: March and April

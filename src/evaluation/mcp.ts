@@ -137,11 +137,13 @@ export async function evaluateMcp(options: {
       catch (error) { throw new Error(`Setup failed: ${error instanceof Error ? error.message : String(error)}`); }
       const run = await runModelThroughProxy({ proxy, transport: options.transport, model, system: withGuidance(system), task, usage, beforeCall: withinBudget,
         maxTurns: options.maxTurns, maxOutputTokens: options.maxOutputTokens, maxResultChars: options.maxResultChars });
-      for (const check of plan.checks) await proxy.check(check);
+      // a write held back for a stale read reaches the server before anything is checked
+      await proxy.settle();
+      const stateChecks: boolean[] = [];
+      for (const check of plan.checks) stateChecks.push(await proxy.check(check));
       for (const check of plan.trace) proxy.checkTrace(check);
       const report = proxy.report();
-      // state checks are recorded first, ahead of trace checks and the fault check
-      const stateOk = plan.checks.length ? report.checks.slice(0, plan.checks.length).every(check => check.passed) : null;
+      const stateOk = plan.checks.length ? stateChecks.every(Boolean) : null;
       // the judge is paid for too, so it isn't asked once the limit has been reached
       const answer = !options.judge ? null
         : options.maxCostUsd !== undefined && spent() >= options.maxCostUsd ? { claims: null, findings: [], error: 'Not reviewed: the cost limit was reached first' }
@@ -153,6 +155,8 @@ export async function evaluateMcp(options: {
       executionError = error instanceof Error ? error.message : 'Evaluation interrupted';
       interruptedTrial = { trial, runId, usage };
     }
+    // a trial that was cut short may still have a write held back or on its way. it lands before the cleanup, not after
+    await proxy.settle();
     // also after a trial that was cut short, so a stopped run doesn't leave its writes behind
     try { await runSteps(upstream, plan.cleanup); }
     catch (error) { executionError ??= `Cleanup failed after trial ${trial}: ${error instanceof Error ? error.message : String(error)}`; }
