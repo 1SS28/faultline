@@ -26,7 +26,8 @@
     "build": "npm run typecheck && vite build",
     "worker": "tsx src/jobs/main.ts",
     "evaluate": "tsx src/evaluation/cli.ts",
-    "evaluate:mcp": "tsx src/evaluation/mcp-cli.ts"
+    "evaluate:mcp": "tsx src/evaluation/mcp-cli.ts",
+    "survey": "tsx src/survey/cli.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.135.0",

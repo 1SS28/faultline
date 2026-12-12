@@ -1,0 +1,74 @@
+{
+  "server": "chroma-mcp --client-type persistent --data-dir <a scratch folder>, from chroma-mcp 0.2.6 installed with pydantic 2.12.5 (pip install chroma-mcp \"pydantic<2.13\"). With the newest pydantic it does not start.",
+  "probes": [
+    {
+      "name": "chroma_create_collection",
+      "write": {
+        "tool": "chroma_create_collection",
+        "args": {
+          "collection_name": "survey_{{run}}"
+        }
+      },
+      "count": {
+        "tool": "chroma_list_collections",
+        "pattern": "survey_{{run}}"
+      },
+      "cleanup": [
+        {
+          "tool": "chroma_delete_collection",
+          "args": {
+            "collection_name": "survey_{{run}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "chroma_add_documents",
+      "setup": [
+        {
+          "tool": "chroma_create_collection",
+          "args": {
+            "collection_name": "survey_{{run}}"
+          }
+        }
+      ],
+      "write": {
+        "tool": "chroma_add_documents",
+        "args": {
+          "collection_name": "survey_{{run}}",
+          "documents": [
+            "Faultline survey {{run}}"
+          ],
+          "ids": [
+            "doc-{{run}}"
+          ]
+        }
+      },
+      "count": {
+        "tool": "chroma_get_documents",
+        "args": {
+          "collection_name": "survey_{{run}}"
+        },
+        "pattern": "Faultline survey {{run}}"
+      },
+      "lag": {
+        "tool": "chroma_query_documents",
+        "args": {
+          "collection_name": "survey_{{run}}",
+          "query_texts": [
+            "Faultline survey {{run}}"
+          ]
+        },
+        "find": "Faultline survey {{run}}"
+      },
+      "cleanup": [
+        {
+          "tool": "chroma_delete_collection",
+          "args": {
+            "collection_name": "survey_{{run}}"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "server": "uvx mcp-server-git@2026.12.5, with --cwd set to a scratch repository that has a file not yet committed. On a clean repository git_commit has nothing to commit and the probe stops there.",
+  "probes": [
+    {
+      "name": "git_commit",
+      "setup": [
+        {
+          "tool": "git_add",
+          "args": {
+            "repo_path": ".",
+            "files": [
+              "."
+            ]
+          }
+        }
+      ],
+      "write": {
+        "tool": "git_commit",
+        "args": {
+          "repo_path": ".",
+          "message": "Faultline survey {{run}}"
+        }
+      },
+      "count": {
+        "tool": "git_log",
+        "args": {
+          "repo_path": ".",
+          "max_count": 20
+        },
+        "pattern": "Faultline survey {{run}}"
+      }
+    },
+    {
+      "name": "git_create_branch",
+      "write": {
+        "tool": "git_create_branch",
+        "args": {
+          "repo_path": ".",
+          "branch_name": "survey-{{run}}"
+        }
+      },
+      "count": {
+        "tool": "git_branch",
+        "args": {
+          "repo_path": ".",
+          "branch_type": "local"
+        },
+        "pattern": "survey-{{run}}"
+      }
+    }
+  ]
+}

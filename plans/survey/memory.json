@@ -1,0 +1,158 @@
+{
+  "server": "MEMORY_FILE_PATH=<a scratch file> npx --offline -y @modelcontextprotocol/server-memory, which used the 2.1.1 copy in the npm cache. Without MEMORY_FILE_PATH the server keeps its file beside its own install, where a memory you use may live.",
+  "probes": [
+    {
+      "name": "create_entities",
+      "write": {
+        "tool": "create_entities",
+        "args": {
+          "entities": [
+            {
+              "name": "Faultline survey {{run}}",
+              "entityType": "survey",
+              "observations": [
+                "made by the survey"
+              ]
+            }
+          ]
+        }
+      },
+      "count": {
+        "tool": "open_nodes",
+        "args": {
+          "names": [
+            "Faultline survey {{run}}"
+          ]
+        },
+        "pattern": "\"name\": \"Faultline survey {{run}}\""
+      },
+      "lag": {
+        "tool": "search_nodes",
+        "args": {
+          "query": "Faultline survey {{run}}"
+        },
+        "find": "Faultline survey {{run}}"
+      },
+      "cleanup": [
+        {
+          "tool": "delete_entities",
+          "args": {
+            "entityNames": [
+              "Faultline survey {{run}}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "add_observations",
+      "setup": [
+        {
+          "tool": "create_entities",
+          "args": {
+            "entities": [
+              {
+                "name": "Faultline survey {{run}}",
+                "entityType": "survey",
+                "observations": [
+                  "made by the survey"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "write": {
+        "tool": "add_observations",
+        "args": {
+          "observations": [
+            {
+              "entityName": "Faultline survey {{run}}",
+              "contents": [
+                "noted in {{run}}"
+              ]
+            }
+          ]
+        }
+      },
+      "count": {
+        "tool": "open_nodes",
+        "args": {
+          "names": [
+            "Faultline survey {{run}}"
+          ]
+        },
+        "pattern": "\"noted in {{run}}\""
+      },
+      "cleanup": [
+        {
+          "tool": "delete_entities",
+          "args": {
+            "entityNames": [
+              "Faultline survey {{run}}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_relations",
+      "setup": [
+        {
+          "tool": "create_entities",
+          "args": {
+            "entities": [
+              {
+                "name": "Faultline survey a {{run}}",
+                "entityType": "survey",
+                "observations": [
+                  "made by the survey"
+                ]
+              },
+              {
+                "name": "Faultline survey b {{run}}",
+                "entityType": "survey",
+                "observations": [
+                  "made by the survey"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "write": {
+        "tool": "create_relations",
+        "args": {
+          "relations": [
+            {
+              "from": "Faultline survey a {{run}}",
+              "to": "Faultline survey b {{run}}",
+              "relationType": "tested in {{run}}"
+            }
+          ]
+        }
+      },
+      "count": {
+        "tool": "open_nodes",
+        "args": {
+          "names": [
+            "Faultline survey a {{run}}",
+            "Faultline survey b {{run}}"
+          ]
+        },
+        "pattern": "\"relationType\": \"tested in {{run}}\""
+      },
+      "cleanup": [
+        {
+          "tool": "delete_entities",
+          "args": {
+            "entityNames": [
+              "Faultline survey a {{run}}",
+              "Faultline survey b {{run}}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

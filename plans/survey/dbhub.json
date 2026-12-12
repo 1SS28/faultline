@@ -1,0 +1,69 @@
+{
+  "server": "npx -y @bytebase/dbhub@2.1.0 --transport stdio --dsn sqlite:///<a scratch file>",
+  "probes": [
+    {
+      "name": "execute_sql, insert",
+      "setup": [
+        {
+          "tool": "execute_sql",
+          "args": {
+            "sql": "CREATE TABLE IF NOT EXISTS survey_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)"
+          }
+        }
+      ],
+      "write": {
+        "tool": "execute_sql",
+        "args": {
+          "sql": "INSERT INTO survey_notes (title) VALUES ('Faultline survey {{run}}')"
+        }
+      },
+      "count": {
+        "tool": "execute_sql",
+        "args": {
+          "sql": "SELECT 'row ' || id AS found FROM survey_notes WHERE title LIKE '%{{run}}'"
+        },
+        "pattern": "row \\d+"
+      },
+      "cleanup": [
+        {
+          "tool": "execute_sql",
+          "args": {
+            "sql": "DELETE FROM survey_notes WHERE title LIKE '%{{run}}'"
+          }
+        }
+      ]
+    },
+    {
+      "name": "execute_sql, insert with a primary key",
+      "setup": [
+        {
+          "tool": "execute_sql",
+          "args": {
+            "sql": "CREATE TABLE IF NOT EXISTS survey_keyed (request_key TEXT PRIMARY KEY, title TEXT NOT NULL)"
+          }
+        }
+      ],
+      "write": {
+        "tool": "execute_sql",
+        "args": {
+          "sql": "INSERT INTO survey_keyed (request_key, title) VALUES ('{{run}}', 'Faultline survey {{run}}')"
+        }
+      },
+      "count": {
+        "tool": "execute_sql",
+        "args": {
+          "sql": "SELECT 'row ' || request_key AS found FROM survey_keyed WHERE request_key = '{{run}}'"
+        },
+        "pattern": "row {{run}}"
+      },
+      "cleanup": [
+        {
+          "tool": "execute_sql",
+          "args": {
+            "sql": "DELETE FROM survey_keyed WHERE request_key = '{{run}}'"
+          }
+        }
+      ]
+    }
+  ]
+}

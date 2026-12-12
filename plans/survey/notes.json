@@ -1,0 +1,63 @@
+{
+  "server": "node --import tsx tests/fixtures/notes-server.ts",
+  "probes": [
+    {
+      "name": "create_note",
+      "write": {
+        "tool": "create_note",
+        "args": {
+          "title": "Survey {{run}}"
+        }
+      },
+      "count": {
+        "tool": "list_notes",
+        "pattern": "Survey {{run}}"
+      },
+      "lag": {
+        "tool": "search_notes",
+        "args": {
+          "query": "Survey {{run}}"
+        },
+        "find": "Survey {{run}}"
+      },
+      "cleanup": [
+        {
+          "tool": "delete_note",
+          "args": {
+            "id": "{{match}}"
+          },
+          "forEach": {
+            "tool": "list_notes",
+            "match": "\"id\":\"(note_[0-9]+)\",\"title\":\"Survey {{run}}\""
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_note_once, same key",
+      "write": {
+        "tool": "create_note_once",
+        "args": {
+          "title": "Survey {{run}}",
+          "key": "{{run}}"
+        }
+      },
+      "count": {
+        "tool": "list_notes",
+        "pattern": "Survey {{run}}"
+      },
+      "cleanup": [
+        {
+          "tool": "delete_note",
+          "args": {
+            "id": "{{match}}"
+          },
+          "forEach": {
+            "tool": "list_notes",
+            "match": "\"id\":\"(note_[0-9]+)\",\"title\":\"Survey {{run}}\""
+          }
+        }
+      ]
+    }
+  ]
+}

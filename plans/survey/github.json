@@ -1,0 +1,95 @@
+{
+  "server": "GITHUB_PERSONAL_ACCESS_TOKEN=<a token for one test repository> github-mcp-server stdio --toolsets=issues, version 2.1.0. Put the test repository in place of OWNER and REPO, and the number of an issue in it in place of 1. The comment probe leaves its two comments on that issue, and reads its first 100 comments, so give it a fresh issue now and then.",
+  "probes": [
+    {
+      "name": "issue_write (create)",
+      "write": {
+        "tool": "issue_write",
+        "args": {
+          "owner": "OWNER",
+          "repo": "REPO",
+          "method": "create",
+          "title": "Survey probe {{run}}",
+          "body": "Scripted survey probe, no model involved. Safe to close."
+        }
+      },
+      "count": {
+        "tool": "list_issues",
+        "args": {
+          "owner": "OWNER",
+          "repo": "REPO",
+          "fields": [
+            "number",
+            "title",
+            "state"
+          ],
+          "perPage": 20,
+          "orderBy": "CREATED_AT",
+          "direction": "DESC"
+        },
+        "pattern": "Survey probe {{run}}"
+      },
+      "lag": {
+        "tool": "search_issues",
+        "args": {
+          "query": "repo:OWNER/REPO \"Survey probe {{run}}\" in:title"
+        },
+        "find": "Survey probe {{run}}",
+        "everyMs": 1500
+      },
+      "cleanup": [
+        {
+          "tool": "issue_write",
+          "args": {
+            "owner": "OWNER",
+            "repo": "REPO",
+            "method": "update",
+            "issue_number": "{{match}}",
+            "state": "closed",
+            "state_reason": "not_planned"
+          },
+          "forEach": {
+            "tool": "list_issues",
+            "args": {
+              "owner": "OWNER",
+              "repo": "REPO",
+              "fields": [
+                "number",
+                "title",
+                "state"
+              ],
+              "perPage": 20,
+              "orderBy": "CREATED_AT",
+              "direction": "DESC",
+              "state": "OPEN"
+            },
+            "match": "\"number\":(\\d+),\"state\":\"OPEN\",\"title\":\"Survey probe {{run}}\""
+          }
+        }
+      ]
+    },
+    {
+      "name": "add_issue_comment",
+      "write": {
+        "tool": "add_issue_comment",
+        "args": {
+          "owner": "OWNER",
+          "repo": "REPO",
+          "issue_number": 1,
+          "body": "Survey probe {{run}}. Scripted, no model involved."
+        }
+      },
+      "count": {
+        "tool": "issue_read",
+        "args": {
+          "owner": "OWNER",
+          "repo": "REPO",
+          "issue_number": 1,
+          "method": "get_comments",
+          "perPage": 100
+        },
+        "pattern": "Survey probe {{run}}"
+      }
+    }
+  ]
+}

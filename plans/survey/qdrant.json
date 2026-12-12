@@ -1,0 +1,31 @@
+{
+  "server": "QDRANT_LOCAL_PATH=<a scratch folder> mcp-server-qdrant, from mcp-server-qdrant 0.8.0 on Python 3.14. The first start fetches an embedding model.",
+  "probes": [
+    {
+      "name": "qdrant-store",
+      "write": {
+        "tool": "qdrant-store",
+        "args": {
+          "information": "Faultline survey {{run}}",
+          "collection_name": "survey_{{run}}"
+        }
+      },
+      "count": {
+        "tool": "qdrant-find",
+        "args": {
+          "query": "Faultline survey {{run}}",
+          "collection_name": "survey_{{run}}"
+        },
+        "pattern": "<content>Faultline survey {{run}}</content>"
+      },
+      "lag": {
+        "tool": "qdrant-find",
+        "args": {
+          "query": "Faultline survey {{run}}",
+          "collection_name": "survey_{{run}}"
+        },
+        "find": "<content>Faultline survey {{run}}</content>"
+      }
+    }
+  ]
+}

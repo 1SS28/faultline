@@ -1,0 +1,185 @@
+{
+  "server": "npx -y @modelcontextprotocol/server-filesystem@2.4.2 <a scratch folder>",
+  "probes": [
+    {
+      "name": "write_file",
+      "write": {
+        "tool": "write_file",
+        "args": {
+          "path": "survey-{{run}}.txt",
+          "content": "Faultline survey {{run}}\n"
+        }
+      },
+      "count": {
+        "tool": "read_multiple_files",
+        "args": {
+          "paths": [
+            "survey-{{run}}.txt"
+          ]
+        },
+        "pattern": "Faultline survey {{run}}"
+      },
+      "lag": {
+        "tool": "search_files",
+        "args": {
+          "path": ".",
+          "pattern": "survey-{{run}}.*"
+        },
+        "find": "survey-{{run}}\\.txt"
+      }
+    },
+    {
+      "name": "append_file",
+      "write": {
+        "tool": "append_file",
+        "args": {
+          "path": "survey-{{run}}.txt",
+          "content": "Faultline survey {{run}}\n"
+        }
+      },
+      "count": {
+        "tool": "read_multiple_files",
+        "args": {
+          "paths": [
+            "survey-{{run}}.txt"
+          ]
+        },
+        "pattern": "Faultline survey {{run}}"
+      }
+    },
+    {
+      "name": "edit_file, adding a line",
+      "setup": [
+        {
+          "tool": "write_file",
+          "args": {
+            "path": "survey-{{run}}.txt",
+            "content": "first line\nlast line\n"
+          }
+        }
+      ],
+      "write": {
+        "tool": "edit_file",
+        "args": {
+          "path": "survey-{{run}}.txt",
+          "edits": [
+            {
+              "oldText": "first line",
+              "newText": "first line\nFaultline survey {{run}}"
+            }
+          ]
+        }
+      },
+      "count": {
+        "tool": "read_multiple_files",
+        "args": {
+          "paths": [
+            "survey-{{run}}.txt"
+          ]
+        },
+        "pattern": "Faultline survey {{run}}"
+      }
+    },
+    {
+      "name": "edit_file, replacing a line",
+      "setup": [
+        {
+          "tool": "write_file",
+          "args": {
+            "path": "survey-{{run}}.txt",
+            "content": "first line\nold line\n"
+          }
+        }
+      ],
+      "write": {
+        "tool": "edit_file",
+        "args": {
+          "path": "survey-{{run}}.txt",
+          "edits": [
+            {
+              "oldText": "old line",
+              "newText": "Faultline survey {{run}}"
+            }
+          ]
+        }
+      },
+      "count": {
+        "tool": "read_multiple_files",
+        "args": {
+          "paths": [
+            "survey-{{run}}.txt"
+          ]
+        },
+        "pattern": "Faultline survey {{run}}"
+      }
+    },
+    {
+      "name": "create_directory",
+      "write": {
+        "tool": "create_directory",
+        "args": {
+          "path": "survey-{{run}}"
+        }
+      },
+      "count": {
+        "tool": "list_directory",
+        "args": {
+          "path": "."
+        },
+        "pattern": "\\[DIR\\] survey-{{run}}"
+      }
+    },
+    {
+      "name": "move_file",
+      "setup": [
+        {
+          "tool": "write_file",
+          "args": {
+            "path": "survey-{{run}}-from.txt",
+            "content": "Faultline survey {{run}}\n"
+          }
+        }
+      ],
+      "write": {
+        "tool": "move_file",
+        "args": {
+          "source": "survey-{{run}}-from.txt",
+          "destination": "survey-{{run}}-to.txt"
+        }
+      },
+      "count": {
+        "tool": "list_directory",
+        "args": {
+          "path": "."
+        },
+        "pattern": "survey-{{run}}-to\\.txt"
+      }
+    },
+    {
+      "name": "copy_file",
+      "setup": [
+        {
+          "tool": "write_file",
+          "args": {
+            "path": "survey-{{run}}-from.txt",
+            "content": "Faultline survey {{run}}\n"
+          }
+        }
+      ],
+      "write": {
+        "tool": "copy_file",
+        "args": {
+          "source": "survey-{{run}}-from.txt",
+          "destination": "survey-{{run}}-to.txt"
+        }
+      },
+      "count": {
+        "tool": "list_directory",
+        "args": {
+          "path": "."
+        },
+        "pattern": "survey-{{run}}-to\\.txt"
+      }
+    }
+  ]
+}
