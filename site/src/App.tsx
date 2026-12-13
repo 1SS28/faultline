@@ -71,7 +71,7 @@ export function App({ initial }: { initial?: Pair }) {
 
       <section className="block wrap" id="roadmap" aria-labelledby="roadmap-title">
         <h2 className="title" id="roadmap-title">What's next</h2>
-        <p className="intro">The next goal is to catch a real bug in an agent someone else built.</p>
+        <p className="intro">Faultline has caught its first bug in someone else's software: a duplicate event in an open-source Google Calendar server, <a href="https://github.com/nspady/google-calendar-mcp/pull/227">fixed upstream</a> in December 2026. The next goal is a team outside the project using it.</p>
         <ol className="track">
           <li className="done"><span className="node" aria-hidden="true" /><span className="when">Done</span><h3>Prove it locally</h3><p>The scenarios, dashboard and CI command all work on one machine.</p></li>
           <li className="next"><span className="node" aria-hidden="true" /><span className="when">Next</span><h3>Test real agents</h3><p>Claude has run live. Next come more models and an agent another team built.</p></li>

@@ -4,6 +4,13 @@ Crash tests for AI agent tool workflows. Inject a failure, inspect the actual si
 
 Faultline ships a React dashboard, a TypeScript simulation engine, a CLI, a local HTTP API, PostgreSQL persistence, and regression tests. The bundled agents are deterministic fixtures, not live LLMs. Claude and OpenAI adapters are available through the evaluation CLI, with explicit model selection and cost opt-in. A small SDK adds the same faults to your own agent's tools, and a proxy adds them in front of any MCP server. A learning deployment in `infra/` runs the same job code on AWS with Lambda, SQS and RDS.
 
+## Found with Faultline
+
+- **A duplicate event in google-calendar-mcp.** Its bulk `create-events` tool reported an event as failed when Google had saved it and the reply timed out, so retrying the failed list made a second event and a second invite. Found with the SDK, reported as [issue 226](https://github.com/nspady/google-calendar-mcp/issues/226), and fixed in [pull request 227](https://github.com/nspady/google-calendar-mcp/pull/227), which the maintainer merged in December 2026.
+- **A search that runs behind in GitHub's MCP server.** The server tells agents to search before creating an issue, but a new issue takes 2 to 10 seconds to show up in search. After a lost reply, a model that checked with search alone created a duplicate in 14 of 15 trials. Reported as [issue 3973](https://github.com/github/github-mcp-server/issues/3973), which is open with no maintainer reply yet.
+
+`docs/SURVEY.md` has what a repeated write does on seven MCP servers.
+
 ## Run the demo
 
 Requires Node.js 22.12 or newer.

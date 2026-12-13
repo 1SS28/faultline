@@ -12,7 +12,7 @@ So the next few months go to two things in this order: results other people can 
 
 ## Now: through December
 
-1. **Report what the tool has already found.** Send the search-lag finding to GitHub's MCP server with the saved evidence. A finding only counts once the maintainers have seen it.
+1. **Report what the tool has already found.** Send the search-lag finding to GitHub's MCP server with the saved evidence. A finding only counts once the maintainers have seen it. Sent 2026-11-26 as issue 3973. No maintainer has replied yet.
 2. **Publish the proxy to npm.** SDK 0.2.0, which it depends on, is published. The proxy needs a package name that doesn't clash with the existing Faultline on npm.
 3. **Ship the runner as a command.** `npm run evaluate:mcp` lives in `src/` and needs this repository. It should be one installable command that takes a plan and a server.
 4. **Ship plans for well-known MCP servers.** The GitHub plans sit in an ignored folder. A `plans/` directory lets anyone repeat a published result with one command.
@@ -40,11 +40,11 @@ So the next few months go to two things in this order: results other people can 
 
 ## How to tell it is working
 
-- A maintainer fixes something this tool reported.
+- A maintainer fixes something this tool reported. Done 2026-12-11: the maintainer of `google-calendar-mcp` merged the fix for a duplicate-event bug the SDK found (pull request 227).
 - Someone outside the project runs it on their own agent or server and says what happened.
 - A published result is repeated by someone else from the shipped plans.
 
-None of these has happened yet. Pricing and willingness to pay are untested.
+The other two haven't happened yet. Pricing and willingness to pay are untested.
 
 ## Upkeep
 
