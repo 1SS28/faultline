@@ -8,7 +8,7 @@ export interface Stores { runs: RunStore; jobs: JobStore }
 interface DatabaseSecret { username: string; password: string; host: string; port: number; dbname: string }
 
 /** Reads the database password from Secrets Manager, connects over verified TLS and applies migrations. */
-export async function openStores(): Promise<Stores> {
+async function openStores(): Promise<Stores> {
   const { SecretString } = await new SecretsManagerClient({}).send(new GetSecretValueCommand({ SecretId: process.env.DATABASE_SECRET_ARN }));
   const secret = JSON.parse(SecretString ?? '{}') as DatabaseSecret;
   // verify-full: the certificate must be Amazon RDS's, for this host name

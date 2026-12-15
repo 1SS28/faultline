@@ -1,10 +1,8 @@
 import type { SQSBatchResponse, SQSEvent } from 'aws-lambda';
 import { parseJobInput, processDelivery, RetryLater } from '../../src/jobs/delivery.js';
-import { reuseStores } from './database.mjs';
+import { reuseStores, type Stores } from './database.mjs';
 
-const stores = reuseStores();
-
-export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
+export const createHandler = (stores: () => Promise<Stores>) => async (event: SQSEvent): Promise<SQSBatchResponse> => {
   const { jobs } = await stores();
   const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
   for (const record of event.Records) {
@@ -23,4 +21,6 @@ export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
     }
   }
   return { batchItemFailures };
-}
+};
+
+export const handler = createHandler(reuseStores());

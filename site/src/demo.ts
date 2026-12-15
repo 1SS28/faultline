@@ -30,7 +30,7 @@ export async function runBoth(scenario: Scenario): Promise<Pair> {
 }
 
 export function describe(event: TraceEvent, duplicate: boolean): string {
-  const d = event.data as Record<string, unknown>;
+  const d = event.data;
   switch (event.kind) {
     case 'tool.request': return d.idempotencyKey ? `Attempt ${d.attempt}, request ID ${d.idempotencyKey}` : `Attempt ${d.attempt}, no request ID`;
     case 'tool.commit': return `${money(Number(d.amountCents))} paid out${duplicate ? ' again' : ''}`;

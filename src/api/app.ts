@@ -5,14 +5,14 @@ import type { RunStore } from '../db/store.js';
 import { JobStore, IdempotencyConflict } from '../jobs/store.js';
 
 const fixtureBody = {
-  type: 'object', additionalProperties: false, required: ['scenario', 'strategy'],
-  properties: { scenario: { type: 'string', enum: [...scenarios] }, strategy: { type: 'string', enum: [...strategies] } },
+  type: 'object', required: ['scenario', 'strategy'],
+  properties: { scenario: { enum: [...scenarios] }, strategy: { enum: [...strategies] } },
 };
-const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
+const idParams = { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } };
 
 export function createApp(store: RunStore) {
-  const jobs = new JobStore(store.db, store);
-  const app = Fastify({ logger: false, bodyLimit: 16_384 });
+  const jobs = new JobStore(store.db);
+  const app = Fastify({ bodyLimit: 16_384 });
   app.get('/health', async () => {
     await store.db.query('SELECT 1');
     return { status: 'ok', mode: 'local-fixture' };
@@ -25,7 +25,7 @@ export function createApp(store: RunStore) {
   });
   app.post<{ Body: { scenario: Scenario; strategy: Strategy }; Headers: { 'idempotency-key'?: string } }>('/api/jobs', {
     schema: {
-      headers: { type: 'object', properties: { 'idempotency-key': { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$' } } },
+      headers: { type: 'object', properties: { 'idempotency-key': { type: 'string', maxLength: 128, pattern: '^[A-Za-z0-9_.:-]+$' } } },
       body: fixtureBody,
     },
   }, async (request, reply) => {

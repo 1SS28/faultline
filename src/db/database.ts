@@ -9,7 +9,7 @@ export interface Database extends Sql {
   close(): Promise<void>;
 }
 
-export async function connectDatabase(options: { url?: string; directory?: string; memory?: boolean } = {}): Promise<Database> {
+export async function connectDatabase(options: { url?: string; directory?: string; memory?: boolean }): Promise<Database> {
   if (options.url) {
     const pool = new pg.Pool({ connectionString: options.url, max: 5 });
     // without a handler, a dropped idle connection crashes the process
@@ -36,7 +36,6 @@ export async function connectDatabase(options: { url?: string; directory?: strin
   // loaded only here, so the AWS functions don't bundle the embedded database
   const { PGlite } = await import('@electric-sql/pglite');
   const db = new PGlite(directory);
-  await db.waitReady;
   return {
     query: (sql, params) => db.query(sql, params),
     transaction: work => db.transaction(tx => work({ query: (sql, params) => tx.query(sql, params) })),

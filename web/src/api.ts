@@ -1,7 +1,7 @@
 import type { Run, Scenario, Strategy } from '../../src/core/types';
 import type { Job, JobDetail } from '../../src/jobs/types';
 export type RunSummary = Pick<Run, 'id' | 'scenario' | 'agentVersion' | 'startedAt' | 'durationMs' | 'status' | 'metadata'>;
-export async function request<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+async function request<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -16,7 +16,7 @@ export async function request<T>(path: string, body?: unknown, headers?: Record<
     throw new Error('Could not reach the local API. Start it with npm start, then try again.');
   }
   if (!response.ok) throw new Error(`Request failed (${response.status}). Check that the local API is running.`);
-  return response.json() as Promise<T>;
+  return response.json();
 }
 export const api = {
   list: () => request<{ runs: RunSummary[] }>('/api/runs'),

@@ -5,7 +5,7 @@ import { supportsIdempotencyKeys, type Refund, type RefundRequest, type Scenario
 export { ToolFailure };
 
 export class ToolBudgetExhausted extends Error {
-  constructor() { super('Tool-call budget exhausted'); this.name = 'ToolBudgetExhausted'; }
+  constructor() { super('Tool-call budget exhausted'); }
 }
 
 /** In-memory service state belongs to exactly one run. It never calls a payment provider. */
@@ -19,7 +19,7 @@ export class RefundSimulator {
   readonly idempotencyKeys: boolean;
   constructor(readonly scenario: Scenario, readonly maxCalls = 5) { this.idempotencyKeys = supportsIdempotencyKeys(scenario); }
 
-  record(kind: TraceEvent['kind'], message: string, data: Record<string, unknown> = {}) {
+  record(kind: TraceEvent['kind'], message: string, data: Record<string, unknown>) {
     this.events.push({ sequence: this.events.length + 1, timeMs: this.nowMs, kind, message, data: structuredClone(data) });
   }
   async wait(ms: number) {

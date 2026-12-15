@@ -3,7 +3,7 @@ import { ArrowDown, ArrowRight, ArrowUpRight, Bot, Check, RotateCcw, Zap } from 
 import type { Run, Scenario } from '../../src/core/types';
 import { agents, authorizedCents, describe, money, runBoth, scenarios, type Pair } from './demo';
 
-const sections = [['demo', 'Demo'], ['how', 'How it works'], ['status', 'Status'], ['pricing', 'Pricing']] as const;
+const sections = [['demo', 'Demo'], ['how', 'How it works'], ['status', 'Status'], ['pricing', 'Pricing']];
 const repo = 'https://github.com/1SS28/faultline';
 const totalOf = (run: Run) => run.refunds.reduce((sum, refund) => sum + refund.amountCents, 0);
 
@@ -19,7 +19,7 @@ export function App({ initial }: { initial?: Pair }) {
     </header>
     <main id="main">
       <section className="hero wrap" id="top" aria-labelledby="hero-title">
-        <div className="hero-copy">
+        <div>
           <h1 id="hero-title">Test what your AI agent does when <mark>a tool fails.</mark></h1>
           <p className="lede">Faultline breaks the tools your AI agent relies on, then checks what actually happened. Every bug it finds becomes a test.</p>
           <div className="actions">

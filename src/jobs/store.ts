@@ -9,7 +9,7 @@ export class LeaseLost extends Error {}
 const fields = `id, scenario, strategy, status, attempts, max_attempts AS "maxAttempts",
   created_at AS "createdAt", updated_at AS "updatedAt", run_id AS "runId", error`;
 function asJob(row: Record<string, unknown>): Job {
-  return { ...row, createdAt: new Date(row.createdAt as string).toISOString(), updatedAt: new Date(row.updatedAt as string).toISOString() } as unknown as Job;
+  return { ...row, createdAt: new Date(row.createdAt as string).toISOString(), updatedAt: new Date(row.updatedAt as string).toISOString() } as Job;
 }
 
 export class JobStore {
@@ -18,7 +18,7 @@ export class JobStore {
     return this.db.transaction(async tx => {
       const { rows: [inserted] } = await tx.query(`INSERT INTO jobs(id, scenario, strategy, idempotency_key)
         VALUES ($1,$2,$3,$4) ON CONFLICT (idempotency_key) DO NOTHING RETURNING ${fields}`,
-        [randomUUID(), input.scenario, input.strategy, idempotencyKey ?? null]);
+        [randomUUID(), input.scenario, input.strategy, idempotencyKey]);
       if (inserted) return { job: asJob(inserted), created: true };
       const { rows: [existing] } = await tx.query(`SELECT ${fields} FROM jobs WHERE idempotency_key = $1`, [idempotencyKey]);
       if (!existing || existing.scenario !== input.scenario || existing.strategy !== input.strategy) {
@@ -35,7 +35,7 @@ export class JobStore {
       const { rows } = await tx.query(`SELECT attempt, status, started_at AS "startedAt", finished_at AS "finishedAt", error
         FROM job_attempts WHERE job_id = $1 ORDER BY attempt`, [id]);
       return { ...asJob(row), history: rows.map(row => ({
-        attempt: Number(row.attempt), status: row.status as JobDetail['history'][number]['status'],
+        attempt: row.attempt as number, status: row.status as JobDetail['history'][number]['status'],
         startedAt: new Date(row.startedAt as string).toISOString(),
         finishedAt: row.finishedAt ? new Date(row.finishedAt as string).toISOString() : null,
         error: row.error as string | null,

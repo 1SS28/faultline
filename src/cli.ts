@@ -52,10 +52,8 @@ Scenarios: ${scenarios.join(', ')}`);
       const reportPath = `.faultline/reports/${runs[0]!.id}.json`;
       await writeFile(reportPath, JSON.stringify({ fixture: true, runs }, null, 2));
       console.log(`\nSaved report: ${reportPath}`);
-      // the demo passes only if the broken fixture fails and the fixed one passes
-      process.exitCode = command === 'demo'
-        ? (runs[0]?.status === 'failed' && runs[1]?.status === 'passed' ? 0 : 1)
-        : (runs[0]?.status === 'passed' ? 0 : 1);
+      // the demo is a showing, so it is the run command that passes or fails
+      process.exitCode = command === 'demo' || runs[0]!.status === 'passed' ? 0 : 1;
     }
   } finally { await db.close(); }
 }

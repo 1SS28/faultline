@@ -25,7 +25,7 @@ export function createHandler(stores: () => Promise<Stores>) {
         case 'GET /jobs/{id}': {
           const job = await jobs.getByIdempotencyKey(deliveryKey(id!));
           if (!job) return json(404, { error: 'Job not found. It may still be waiting in the queue.' });
-          return json(200, { job, run: job.runId ? await runs.get(job.runId) ?? null : null });
+          return json(200, { job, run: job.runId ? await runs.get(job.runId) : null });
         }
         default: return json(404, { error: 'Not found' });
       }

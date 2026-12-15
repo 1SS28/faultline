@@ -2,16 +2,6 @@ import { readFile } from 'node:fs/promises';
 import type { Database, Sql } from './database.js';
 import type { Run } from '../core/types.js';
 
-export interface Regression {
-  scenario: string;
-  previousVersion: string;
-  agentVersion: string;
-  previousPassRate: number;
-  previousRuns: number;
-  passRate: number;
-  runs: number;
-}
-
 export class RunStore {
   constructor(readonly db: Database) {}
   /** Applies the SQL migrations. A bundled deployment passes the folder it copied them to. */
@@ -31,7 +21,7 @@ export class RunStore {
       for (const event of run.events) await tx.query('INSERT INTO trace_events VALUES ($1,$2,$3,$4,$5,$6)',
         [run.id, event.sequence, event.timeMs, event.kind, event.message, JSON.stringify(event.data)]);
       for (const refund of run.refunds) await tx.query('INSERT INTO refunds VALUES ($1,$2,$3,$4,$5)',
-        [run.id, refund.id, refund.orderId, refund.amountCents, refund.idempotencyKey ?? null]);
+        [run.id, refund.id, refund.orderId, refund.amountCents, refund.idempotencyKey]);
       for (const assertion of run.assertions) await tx.query('INSERT INTO assertions VALUES ($1,$2,$3,$4,$5,$6)',
         [run.id, assertion.key, assertion.label, assertion.passed, assertion.expected, assertion.actual]);
     };
@@ -52,7 +42,7 @@ export class RunStore {
       metadata: row.metadata as Run['metadata'],
       status: row.status as Run['status'], result: row.result as Run['result'],
       events: events.rows as unknown as Run['events'],
-      refunds: refunds.rows.map(refund => ({ ...refund, idempotencyKey: refund.idempotencyKey ?? undefined })) as unknown as Run['refunds'],
+      refunds: refunds.rows.map(refund => ({ ...refund, idempotencyKey: refund.idempotencyKey ?? undefined })) as Run['refunds'],
       assertions: assertions.rows as unknown as Run['assertions'],
     };
   }
@@ -65,7 +55,7 @@ export class RunStore {
    * Versions are ordered by their first run anywhere, so a new prompt or model is compared with
    * whatever came before it, scenario by scenario.
    */
-  async regressions(): Promise<Regression[]> {
+  async regressions() {
     return (await this.db.query(`WITH rates AS (
         SELECT agent_version, scenario, COUNT(*)::int AS runs,
           COUNT(*) FILTER (WHERE status = 'passed')::int AS passed,
@@ -81,7 +71,7 @@ export class RunStore {
         ROUND(100.0 * passed / runs, 1)::float AS "passRate", runs
       FROM compared
       WHERE previous_version IS NOT NULL AND passed * previous_runs < previous_passed * runs
-      ORDER BY introduced_at DESC, scenario`)).rows as unknown as Regression[];
+      ORDER BY introduced_at DESC, scenario`)).rows;
   }
   async summary() {
     return (await this.db.query(`SELECT agent_version AS "agentVersion", scenario, COUNT(*)::int AS runs,

@@ -10,7 +10,7 @@ const worker = new JobWorker(new JobStore(db));
 worker.start();
 console.log('Faultline worker started. Waiting for durable jobs.');
 let closing = false;
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, async () => {
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => {
   if (closing) return; closing = true;
   await worker.stop(); await db.close();
 });

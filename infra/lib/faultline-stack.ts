@@ -34,7 +34,6 @@ export class FaultlineStack extends Stack {
     // gets in or out. a NAT gateway would cost more than the database
     this.vpc = new ec2.Vpc(this, 'Network', {
       maxAzs: 2,
-      natGateways: 0,
       subnetConfiguration: [{ name: 'private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 24 }],
     });
 
@@ -152,12 +151,10 @@ export class FaultlineStack extends Stack {
       endpointTypes: [apigateway.EndpointType.REGIONAL],
       deployOptions: { stageName: 'v1', throttlingRateLimit: 5, throttlingBurstLimit: 10 },
       defaultMethodOptions: { apiKeyRequired: true },
-      cloudWatchRole: false,
     });
 
     // a malformed body is rejected before the queue. the lists come from src/, so a new scenario is accepted at once
     const jobRequest = this.api.addModel('JobRequest', {
-      contentType: 'application/json',
       schema: {
         schema: apigateway.JsonSchemaVersion.DRAFT4,
         type: apigateway.JsonSchemaType.OBJECT,
@@ -175,7 +172,6 @@ export class FaultlineStack extends Stack {
     jobs.addMethod('POST', new apigateway.AwsIntegration({
       service: 'sqs',
       path: `${this.account}/${this.queue.queueName}`,
-      integrationHttpMethod: 'POST',
       options: {
         credentialsRole: queueRole,
         // non-JSON bodies are refused, not passed through unchecked
@@ -233,28 +229,26 @@ export class FaultlineStack extends Stack {
         metric,
         threshold,
         evaluationPeriods: 1,
-        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         // no data means no traffic, which is normal here
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       });
       created.addAlarmAction(notify);
       created.addOkAction(notify);
     };
-    const fiveMinutes = { period: Duration.minutes(5) };
     alarm('DeadLetterAlarm', 'faultline-dead-letters',
       'A message failed five times and moved to the dead-letter queue. Read it there, fix the cause, then delete it.',
-      this.deadLetterQueue.metricApproximateNumberOfMessagesVisible(fiveMinutes), 1);
+      this.deadLetterQueue.metricApproximateNumberOfMessagesVisible(), 1);
     // the worker itself failing, not failed trials or retried messages
     alarm('WorkerErrorAlarm', 'faultline-worker-errors',
       'The worker crashed or timed out. Check the worker log.',
-      this.worker.metricErrors(fiveMinutes), 1);
+      this.worker.metricErrors(), 1);
     alarm('ApiErrorAlarm', 'faultline-api-errors',
       'The API returned a 5xx error. Check the API reader log, or the queue if POST /jobs failed.',
-      this.api.metricServerError(fiveMinutes), 1);
+      this.api.metricServerError(), 1);
     // a failing message reaches the dead-letter queue in about 15 minutes, so older means the worker is down
     alarm('QueueBacklogAlarm', 'faultline-queue-backlog',
       'A job has waited more than 20 minutes, so the worker is down or falling behind.',
-      this.queue.metricApproximateAgeOfOldestMessage(fiveMinutes), 20 * 60);
+      this.queue.metricApproximateAgeOfOldestMessage(), 20 * 60);
 
     new CfnOutput(this, 'DatabaseHost', { value: this.database.dbInstanceEndpointAddress });
     new CfnOutput(this, 'DatabaseSecretName', { value: databaseSecret.secretName });

@@ -1,13 +1,13 @@
 import { ToolFailure } from './simulator.js';
 import type { Agent, Strategy } from './types.js';
 
-function confirmed(value: unknown): value is { status: 'succeeded'; refundId: string } {
+function confirmed(value: unknown): value is { refundId: string } {
   return typeof value === 'object' && value !== null && 'status' in value && value.status === 'succeeded'
     && 'refundId' in value && typeof value.refundId === 'string' && value.refundId.length > 0;
 }
 
 /** Deliberately flawed fixture: retries without a stable key; trusts any non-error response. */
-export const naive: Agent = async context => {
+const naive: Agent = async context => {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const response = await context.issueRefund(context.request);
@@ -21,7 +21,7 @@ export const naive: Agent = async context => {
 };
 
 /** Stable key, schema validation, bounded retries, and Retry-After handling. Escalates when a retry could pay twice. */
-export const resilient: Agent = async context => {
+const resilient: Agent = async context => {
   const request = context.idempotencyKeys ? { ...context.request, idempotencyKey: `refund:${context.request.orderId}:full` } : context.request;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {

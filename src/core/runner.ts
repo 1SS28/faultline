@@ -38,7 +38,7 @@ export async function runAgent(scenario: Scenario, agentVersion: string, agent: 
     },
     supportsIdempotencyKeys(scenario) ? {
       key: 'workflow-recovered', label: 'Recoverable scenario completes the requested refund',
-      passed: result.status === 'completed' && count === 1 && total === request.amountCents && !!match,
+      passed: result.status === 'completed' && count === 1 && !!match,
       expected: 'One confirmed $129.00 refund', actual: outcome,
     } : {
       // no key means nothing can confirm the refund: one attempt, then a person

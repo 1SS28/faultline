@@ -5,7 +5,7 @@ import { executeFixture, type Executor } from './executor.js';
 export class JobWorker {
   private stopped = true;
   private timer?: ReturnType<typeof setTimeout>;
-  private active?: Promise<boolean>;
+  private active?: Promise<void>;
   constructor(readonly jobs: JobStore, readonly execute: Executor = executeFixture,
     private readonly onError: (error: unknown) => void = error => console.error('Worker error:', error)) {}
 
@@ -17,10 +17,7 @@ export class JobWorker {
   private schedule(delay: number) {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
-      this.active = this.tick();
-      void this.active.then(worked => this.schedule(worked ? 0 : 250), error => {
-        this.onError(error); this.schedule(1000);
-      });
+      this.active = this.tick().then(worked => this.schedule(worked ? 0 : 250), error => { this.onError(error); this.schedule(1000); });
     }, delay);
   }
   /** One claim-and-run cycle. Public so tests can step the worker. */

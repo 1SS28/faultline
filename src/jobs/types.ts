@@ -10,7 +10,7 @@ export interface Job extends JobInput {
   runId: string | null;
   error: string | null;
 }
-export interface Attempt {
+interface Attempt {
   attempt: number;
   status: 'running' | 'completed' | 'errored' | 'expired';
   startedAt: string;

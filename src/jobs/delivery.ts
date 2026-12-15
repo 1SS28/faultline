@@ -9,7 +9,7 @@ import { JobWorker } from './worker.js';
 export class RetryLater extends Error {}
 
 /** Runs fixtures in the current process, for hosts that already isolate each invocation, such as AWS Lambda. */
-export const executeInProcess: Executor = input => runScenario(input);
+const executeInProcess: Executor = input => runScenario(input);
 
 export function parseJobInput(body: string): JobInput {
   const input: unknown = JSON.parse(body);
@@ -37,8 +37,8 @@ export async function processDelivery(jobs: JobStore, input: JobInput, messageId
     const claim = await jobs.claim(30_000, job.id);
     if (claim) await new JobWorker(jobs, execute).process(claim);
   }
-  const current = await jobs.get(job.id);
-  if (!current) throw new Error(`Job ${job.id} no longer exists`);
+  // jobs are never deleted
+  const current = (await jobs.get(job.id))!;
   // queued for a retry, or running under another delivery's lease
   if (!finished(current)) throw new RetryLater(`Job ${job.id} is ${current.status}${current.error ? `: ${current.error}` : ''}`);
   const { history: _history, ...result } = current;

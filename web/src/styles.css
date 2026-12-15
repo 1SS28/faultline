@@ -1,6 +1,6 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
 
-:root { font-family: 'DM Sans',system-ui,sans-serif; color: #e8e9e9; background: #111315; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; font-size: 16px; --bg: #111315; --panel: #181b1e; --line: #303438; --muted: #a2a8ad; --amber: #f1bc64; --red: #ff9690; --green: #82d3b3; --mono: 'IBM Plex Mono',monospace; }
+:root { font-family: 'DM Sans',system-ui,sans-serif; color: #e8e9e9; background: #111315; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; font-size: 16px; --panel: #181b1e; --line: #303438; --muted: #a2a8ad; --amber: #f1bc64; --red: #ff9690; --green: #82d3b3; --mono: 'IBM Plex Mono',monospace; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 button, input { font: inherit; }
