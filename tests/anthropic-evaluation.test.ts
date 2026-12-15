@@ -294,7 +294,11 @@ test('Claude trials end on a stop with no reason, on two calls at once, and at t
 
   // the deadline is the caller's: a transport is told of it, and one that answers late is not asked again
   const waiting = createClaudeAgent({ model: 'test-model', promptVariant: 'baseline', timeoutMs: 30,
-    transport: (_, signal) => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(new Error('told to stop'))); }) });
+    // the deadline's own timer doesn't keep node running, so this one does, as an open request would
+    transport: (_, signal) => new Promise((_resolve, reject) => {
+      const open = setTimeout(() => reject(new Error('never told')), 5000);
+      signal.addEventListener('abort', () => { clearTimeout(open); reject(new Error('told to stop')); });
+    }) });
   await assert.rejects(runAgent('baseline', 'test-agent', waiting.agent), /told to stop/);
   const late = createClaudeAgent({ model: 'test-model', promptVariant: 'baseline', timeoutMs: 30,
     transport: async () => { await new Promise(resolve => setTimeout(resolve, 60)); return reply(1, 'end_turn', [text('Still here.')]); } });

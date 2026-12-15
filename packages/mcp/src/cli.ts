@@ -96,7 +96,6 @@ try {
   say(`faultline-mcp-proxy: setup failed: ${said(error)}`);
   await leave(2);
 }
-if (plan.faults.length) say(`faultline-mcp-proxy: breaking ${plan.faults.map(fault => `${fault.tool} (${fault.kind})`).join(', ')}. Tool calls still reach the real server, so use a test account.`);
 
 let finishing: Promise<never> | undefined;
 /** Runs once when the agent disconnects: checks the server's state and the trace, reports, and exits 1 if a check failed. */
@@ -146,5 +145,7 @@ process.stdin.on('end', finish);
 process.stdin.on('close', finish);
 process.on('SIGINT', finish);
 process.on('SIGTERM', finish);
+// said last: a host that stops it on seeing this still gets the report and the cleanup
+if (plan.faults.length) say(`faultline-mcp-proxy: breaking ${plan.faults.map(fault => `${fault.tool} (${fault.kind})`).join(', ')}. Tool calls still reach the real server, so use a test account.`);
 
 await proxy.server().connect(new StdioServerTransport());
