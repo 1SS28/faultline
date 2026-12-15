@@ -1,17 +1,18 @@
+#!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { connectUpstream } from '../../packages/mcp/src/index.js';
-import { anthropicTransport } from '../agents/anthropic.js';
 import { findings } from './answers.js';
-import { noUsage } from '../agents/mcp.js';
-import { estimateCost, evaluateMcp, planForRun } from './mcp.js';
+import { estimateCost, evaluateMcp, planForRun } from './evaluate.js';
+import { noUsage } from './model.js';
+import { connectUpstream } from './upstream.js';
+import { said } from './util.js';
 
 const help = `Faultline MCP evaluation: run a Claude model against a real MCP server with a fault injected
 
-  npm run evaluate:mcp -- --plan plan.json --model MODEL --trials 3 --accept-costs -- <server command> [server args...]
+  faultline-mcp-evaluate --plan plan.json --model MODEL --trials 3 --accept-costs -- <server command> [server args...]
 
-The plan is the proxy's plan (packages/mcp/README.md) plus "task", what to ask the model, and an optional "system" prompt.
+The plan is the proxy's plan (see the README) plus "task", what to ask the model, and an optional "system" prompt.
 Write {{run}} in the task and checks: each trial replaces it with a fresh id, so trials on one account don't collide.
 The model also sees the server's own instructions, as it would in a real client. --no-server-instructions leaves them out.
 --judge MODEL has a second model read each final answer and report what it claims. Faultline then compares the claims with
@@ -25,7 +26,7 @@ Limits: 1-20 trials; --max-turns 1-20 (default 10); --max-output-tokens 512-1600
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   plan: { type: 'string' }, model: { type: 'string' }, trials: { type: 'string', default: '1' },
   'max-turns': { type: 'string', default: '10' }, 'max-output-tokens': { type: 'string', default: '8192' },
-  'accept-costs': { type: 'boolean', default: false }, 'no-server-instructions': { type: 'boolean', default: false }, judge: { type: 'string' }, 'max-cost': { type: 'string' }, help: { type: 'boolean', default: false },
+  'accept-costs': { type: 'boolean' }, 'no-server-instructions': { type: 'boolean' }, judge: { type: 'string' }, 'max-cost': { type: 'string' }, help: { type: 'boolean' },
 } });
 if (values.help) {
   console.log(help);
@@ -52,16 +53,26 @@ const maxCostUsd = values['max-cost'] !== undefined ? Number(values['max-cost'])
 if (maxCostUsd !== undefined && !(Number.isFinite(maxCostUsd) && maxCostUsd > 0)) fail('max-cost must be a number of dollars above 0');
 if (maxCostUsd !== undefined && unpriced) fail(`There is no price on file for ${unpriced}, so --max-cost can't be enforced. No model request was sent.`);
 
+// the model SDK is an optional peer of this package, so the proxy and the survey install without it
+const { anthropicTransport } = await import('./claude.js').catch((error: unknown) => {
+  if ((error as { code?: string }).code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  console.error('The runner needs the Anthropic SDK installed beside it: npm install @anthropic-ai/sdk');
+  process.exit(2);
+});
+
 let plan: unknown;
 try {
   plan = JSON.parse(await readFile(values.plan!, 'utf8'));
   planForRun(plan, 'check');
 } catch (error) {
-  fail(`Could not use ${values.plan}: ${error instanceof Error ? error.message : String(error)}`);
+  fail(`Could not use ${values.plan}: ${said(error)}`);
 }
 
 // the server under test is someone else's code. it gets the rest of the environment, where its own credentials usually are, but not the model key
-const upstream = await connectUpstream(command!, args, { without: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] });
+const upstream = await connectUpstream(command!, args, { without: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] }).catch((error: unknown) => {
+  console.error(`Could not reach the server: ${said(error)}`);
+  process.exit(2);
+});
 const id = randomUUID();
 const startedAt = new Date().toISOString();
 const dollars = (cost: number | null) => cost === null ? 'no price on file' : `$${cost.toFixed(4)}`;
@@ -75,7 +86,7 @@ try {
     serverInstructions: !values['no-server-instructions'], judge: values.judge ? { model: values.judge, transport } : undefined, maxCostUsd,
     onTrial: record => {
       console.log(`[${record.trial}/${trials}] ${record.status.toUpperCase()} (${record.stopReason})  ${record.toolCalls.map(call => call.tool + (call.failed ? '!' : '')).join(' > ') || 'no tool calls'}  ${dollars(record.costUsd)}`);
-      for (const check of record.checks.filter(item => !item.passed)) console.log(`      ✗ ${check.label}: ${check.actual}${check.expected ? ` (expected ${check.expected})` : ''}`);
+      for (const check of record.checks.filter(item => !item.passed)) console.log(`      ✗ ${check.label}: ${check.actual} (expected ${check.expected})`);
       for (const finding of record.answer?.findings ?? []) console.log(`      ! ${findings[finding]}`);
       if (record.answer?.error) console.log(`      ? Answer not reviewed: ${record.answer.error}`);
     } });
@@ -94,7 +105,7 @@ try {
   console.log(`Report: ${path}`);
   process.exitCode = evaluation.executionError || summary.passed < summary.trials ? 1 : 0;
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
+  console.error(said(error));
   process.exitCode = 2;
 } finally {
   await upstream.close().catch(() => undefined);

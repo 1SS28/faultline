@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { scenarios, strategies, type Agent, type Run, type RunMetadata, type Scenario, type Strategy } from '../core/types.js';
 import { runAgent, runScenario } from '../core/runner.js';
-import { anthropicTransport, createClaudeAgent } from '../agents/anthropic.js';
+import { anthropicTransport } from '../../packages/mcp/src/claude.js';
+import { createClaudeAgent } from '../agents/anthropic.js';
 import { createOpenAIAgent, openAITransport } from '../agents/openai.js';
 import { connectDatabase } from '../db/database.js';
 import { RunStore } from '../db/store.js';
@@ -14,7 +15,7 @@ const { values } = parseArgs({ options: {
   agent: { type: 'string', default: 'resilient' }, prompt: { type: 'string', default: 'recovery' },
   model: { type: 'string' }, trials: { type: 'string', default: '1' },
   'max-turns': { type: 'string', default: '6' }, 'max-output-tokens': { type: 'string' },
-  'accept-costs': { type: 'boolean', default: false }, help: { type: 'boolean', default: false },
+  'accept-costs': { type: 'boolean' }, help: { type: 'boolean' },
 } });
 const help = `Faultline evaluation
   npm run evaluate -- --provider fixture --agent resilient --trials 3
@@ -34,16 +35,16 @@ const fail = (message: string): never => {
 };
 const trials = Number(values.trials), maxTurns = Number(values['max-turns']);
 const maxOutputTokens = values['max-output-tokens'] === undefined ? undefined : Number(values['max-output-tokens']);
-const credentials = { openai: { key: 'OPENAI_API_KEY', model: 'OPENAI_MODEL' }, anthropic: { key: 'ANTHROPIC_API_KEY', model: 'ANTHROPIC_MODEL' } } as const;
-if (!['fixture', 'openai', 'anthropic'].includes(values.provider!)) fail('Provider must be fixture, anthropic or openai');
+const credentials: Record<string, { key: string; model: string }> = { openai: { key: 'OPENAI_API_KEY', model: 'OPENAI_MODEL' }, anthropic: { key: 'ANTHROPIC_API_KEY', model: 'ANTHROPIC_MODEL' } };
+if (!['fixture', 'openai', 'anthropic'].includes(values.provider)) fail('Provider must be fixture, anthropic or openai');
 if (!strategies.includes(values.agent as Strategy)) fail('Agent must be naive or resilient');
-if (!['baseline', 'recovery'].includes(values.prompt!)) fail('Prompt must be baseline or recovery');
+if (!['baseline', 'recovery'].includes(values.prompt)) fail('Prompt must be baseline or recovery');
 if (!Number.isInteger(trials) || trials < 1 || trials > 20) fail('Trials must be 1-20');
 if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 12) fail('max-turns must be 1-12');
 if (maxOutputTokens !== undefined && (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 128 || maxOutputTokens > 16_000)) fail('max-output-tokens must be 128-16000');
 if (values.scenario !== 'all' && !scenarios.includes(values.scenario as Scenario)) fail(`Unknown scenario. Scenarios: ${scenarios.join(', ')}`);
-const live = values.provider !== 'fixture';
-const env = live ? credentials[values.provider as keyof typeof credentials] : undefined;
+const env = credentials[values.provider];
+const live = !!env;
 const model = values.model ?? (env && process.env[env.model]);
 const apiKey = env && process.env[env.key];
 if (env && (!values['accept-costs'] || !apiKey || !model)) fail(`Live evaluation requires ${env.key}, an explicit model, and --accept-costs. No model request was sent.`);
@@ -80,7 +81,7 @@ try {
       run.metadata = { provider: 'fixture', evaluationId, trial };
     }
     await store.save(run); runs.push(run); interruptedTrial = null;
-    console.log(`${scenario} [${trial}/${trials}] ${run.status.toUpperCase()}${live ? ` (${run.metadata?.stopReason ?? 'unknown'})` : ''} ${run.id}`);
+    console.log(`${scenario} [${trial}/${trials}] ${run.status.toUpperCase()}${live ? ` (${run.metadata.stopReason})` : ''} ${run.id}`);
   }
 } catch (error) {
   executionError = error instanceof Error ? error.message : 'Evaluation interrupted';

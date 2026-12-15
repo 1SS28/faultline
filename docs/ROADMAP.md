@@ -14,12 +14,12 @@ So the next few months go to two things in this order: results other people can 
 
 1. **Report what the tool has already found.** Send the search-lag finding to GitHub's MCP server with the saved evidence. A finding only counts once the maintainers have seen it. Sent 2026-11-26 as issue 3973. No maintainer has replied yet.
 2. **Publish the proxy to npm.** SDK 0.2.0, which it depends on, is published. The proxy needs a package name that doesn't clash with the existing Faultline on npm.
-3. **Ship the runner as a command.** `npm run evaluate:mcp` lives in `src/` and needs this repository. It should be one installable command that takes a plan and a server.
+3. **Ship the runner as a command.** Built 2026-12-13: the runner and the survey moved into the proxy's package as `faultline-mcp-evaluate` and `faultline-mcp-survey`. They reach other people when the package is published.
 4. **Ship plans for well-known MCP servers.** The GitHub plans sit in an ignored folder. A `plans/` directory lets anyone repeat a published result with one command.
 
 ## Next: January and February
 
-5. **Remote MCP servers.** The proxy only speaks stdio. Many production servers are reached over HTTP, so this is the largest gap in what the tool can test.
+5. **Remote MCP servers.** Many production servers are reached over HTTP. Built 2026-12-13 for the proxy, as it was for the survey: `--url` with a bearer token. It has only run against the project's test server. A server that needs an OAuth sign-in is still out of reach, and the runner still only starts servers.
 6. **A second model provider in the MCP runner.** It drives Claude models only. The OpenAI adapter exists for the refund scenarios and has never made a live call. Results on one provider invite the question of whether the failure is the model's or the tool's.
 7. **Failures that arrive late.** Today the failure reaches the agent the moment the write lands, which is the worst case for a read that lags. A delay option makes the test match a real timeout.
 8. **A stale-read fault.** Built 2026-12-04, see `packages/mcp/README.md`. GitHub's duplicate came from a search that was a few seconds behind, and this reproduces that on any server without depending on the server's own timing. The proxy holds the lost write back and sends the read first, instead of replaying an earlier result as first planned: in the saved GitHub runs, only 3 of the 31 trials that searched after the lost write had made the same search before it. The first live run, on the project's test server, is in `LIVE-EVALUATION.md`. It hasn't been pointed at an outside server.
@@ -49,4 +49,4 @@ The other two haven't happened yet. Pricing and willingness to pay are untested.
 ## Upkeep
 
 - The Anthropic SDK is at 0.135 and 1.x is out. Upgrade before the next round of live runs.
-- The price table in `src/evaluation/mcp.ts` is dated 2026-11-03. Check it before trusting a cost limit on a new model.
+- The price table in `packages/mcp/src/evaluate.ts` is dated 2026-11-03. Check it before trusting a cost limit on a new model.

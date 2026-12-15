@@ -123,7 +123,7 @@ To test an MCP server you didn't write, put the proxy in `packages/mcp` between 
 npx tsx packages/mcp/src/cli.ts --config plan.json --report report.json -- npx -y your-mcp-server
 ```
 
-Tool calls still reach the real server, so point it at a test account. See `packages/mcp/README.md` for the plan file, the faults and the limits.
+Tool calls still reach the real server, so point it at a test account. For a server reached over HTTP, give `--url` in place of the command. See `packages/mcp/README.md` for the plan file, the faults and the limits.
 
 `npm run survey` asks one question of a server with no model involved: after a lost reply and an identical second call, how many copies are there? See `docs/SURVEY.md` for the servers tried so far.
 
@@ -145,7 +145,7 @@ These tests establish behavior for the supplied fixtures and failure model, not 
 - `src/jobs/`: durable SQL queue, lease management, and subprocess worker.
 - `src/agents/`: Claude and OpenAI adapters, sharing one prompt and tool set.
 - `packages/sdk/`: fault injection for your own agent's tools, packaged as `faultline-sdk` under Apache-2.0.
-- `packages/mcp/`: a proxy that injects the same faults in front of any stdio MCP server, as `faultline-mcp-proxy` under Apache-2.0. Not on npm yet.
+- `packages/mcp/`: a proxy that injects the same faults in front of any MCP server, with the survey and the model runner beside it, as `faultline-mcp-proxy` under Apache-2.0. Not on npm yet.
 - `src/evaluation/`: repeated trials, usage accounting, and JSON reports.
 - `src/cli.ts`: demo, regression command, and history.
 - `web/src/`: React dashboard and API client.

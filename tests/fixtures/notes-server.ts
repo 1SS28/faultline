@@ -1,4 +1,5 @@
 // a tiny mcp server for the proxy tests: one write that repeats on a retry, one that doesn't, and two reads
+import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -50,6 +51,8 @@ export function notesServer(instructions = 'Keeps short notes.') {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // NOTES_STARTED_FILE: where to write down what it was started with, for tests of what a command hands a server
+  if (process.env.NOTES_STARTED_FILE) writeFileSync(process.env.NOTES_STARTED_FILE, JSON.stringify({ env: Object.keys(process.env), cwd: process.cwd() }));
   // NOTES_INSTRUCTIONS swaps the server's guidance, to see what a model does with other wording
   await notesServer(process.env.NOTES_INSTRUCTIONS).server.connect(new StdioServerTransport());
 }

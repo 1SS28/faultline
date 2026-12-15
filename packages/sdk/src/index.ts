@@ -66,7 +66,7 @@ export function createLab(options: { clock?: Clock } = {}) {
   const checks: Check[] = [];
   const executions = new Map<string, number>();
   const planned: Array<{ tool: string; call: number; label: string }> = [];
-  const record = (kind: LabEvent['kind'], message: string, data: Record<string, unknown> = {}) => {
+  const record = (kind: LabEvent['kind'], message: string, data: Record<string, unknown>) => {
     events.push({ sequence: events.length + 1, timeMs: clock.now(), kind, message, data });
   };
 

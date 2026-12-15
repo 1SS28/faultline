@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLab, faults, formatResult, ToolFailure } from '../packages/sdk/src/index.js';
+import { createLab, faults, formatResult, realClock, ToolFailure } from '../packages/sdk/src/index.js';
 
 // A stand-in for a team's own email service: it records every email it sends and honours idempotency keys.
 function emailService() {
@@ -206,4 +206,35 @@ test('calls made together are all recorded before any is answered', async () => 
   const read = lab.tool('read', async () => 'r'), write = lab.tool('write', async () => 'w');
   await Promise.all([read(), write()]);
   assert.deepEqual(lab.result().events.slice(0, 2).map(event => event.message), ['read called', 'write called']);
+});
+
+test('the smaller promises: defaults, names, the real clock, and what a trace keeps of things it cannot copy', async () => {
+  assert.deepEqual(faults.rateLimit(), { kind: 'rate-limit', calls: [1], retryAfterMs: 1000, error: undefined });
+  assert.equal(new ToolFailure('TIMEOUT', 'lost').name, 'ToolFailure');
+  const before = performance.now();
+  await realClock.sleep(40);
+  assert.ok(performance.now() - before >= 35);
+
+  // an argument that can't be copied is kept as text, and so is whatever a service throws
+  const lab = createLab();
+  const callback = () => 'called';
+  const tool = lab.tool('notify', async (_: unknown) => { throw 'the service is down, '.repeat(10); });
+  await assert.rejects(tool(callback));
+  const [asked, failed] = lab.result().events;
+  assert.deepEqual([asked!.data.args, failed!.data.error, failed!.message.length], [String([callback]), 'the service is down, '.repeat(10), 120]);
+
+  await assert.rejects(lab.wait(-1), /lab\.wait needs a number of milliseconds, 0 or more, and got -1/);
+  const refuses = (fault: object, message: RegExp) => assert.throws(() => createLab().tool('send', async () => 'sent', fault as never), message);
+  refuses({ kind: 'timeout-before-commit', calls: 'first' }, /A fault on send needs call numbers, counting from 1/);
+  refuses({ kind: 'timeout-before-commit', calls: [1.5] }, /A fault on send needs call numbers, counting from 1/);
+  refuses({ kind: 'rate-limit', calls: [1], retryAfterMs: Infinity }, /The rate limit on send needs a retryAfterMs above 0/);
+  refuses({ kind: 'rate-limit', calls: [1], retryAfterMs: 0 }, /The rate limit on send needs a retryAfterMs above 0/);
+
+  // two faults nothing reached are both named, and a failed check with nothing expected says only what it found
+  const quiet = createLab();
+  quiet.tool('send', async () => 'sent', faults.timeoutBeforeCommit({ calls: [1, 2] }));
+  quiet.check('Nothing was sent', false);
+  const result = quiet.result();
+  assert.equal(result.checks[1]!.actual, 'never reached: send call 1 (timeout-before-commit), send call 2 (timeout-before-commit)');
+  assert.equal(formatResult(result).split('\n')[1], '  ✗ Nothing was sent');
 });

@@ -1,6 +1,6 @@
 # Faultline MCP Proxy
 
-Breaks an MCP server's tool calls on purpose, then asks the server what it really did. It sits between your agent and any MCP server that runs over stdio, so you can test a server you didn't write without changing its code.
+Breaks an MCP server's tool calls on purpose, then asks the server what it really did. It sits between your agent and any MCP server, one it starts or one it reaches over HTTP, so you can test a server you didn't write without changing its code.
 
 It is not on npm yet. Until it is, start it from source in a clone of this repository, with `npx tsx packages/mcp/src/cli.ts` in place of `npx faultline-mcp-proxy`.
 
@@ -63,6 +63,16 @@ FAILED
 For a quick try without a file, `--fault create_note:timeout-after-commit` breaks the first call, and `--fault create_note:timeout-after-commit@2,3` breaks the second and third.
 
 **Tool calls still reach the real server.** A broken write is a real write. Point the proxy at a test account, a test workspace or a throwaway repository, never at real data.
+
+## A server over HTTP
+
+For a server you reach at an address, give `--url` in place of the command:
+
+```sh
+npx faultline-mcp-proxy --config plan.json --url https://notes.example/mcp --bearer-env NOTES_TOKEN
+```
+
+`--bearer-env` names the environment variable that holds the server's token, so the token is never on the command line. It is sent to that address only, and it is taken out of everything the proxy prints and saves. The report keeps the server's host and drops the rest of the address. The address has to be `https`, unless the server is on this machine.
 
 ## Faults
 
@@ -190,6 +200,14 @@ A run that passes for the wrong reason is worse than one that fails, so the prox
 - A `stale-read` with no lost write to run behind, since no call would ever get a stale answer, or one on a tool that has another fault.
 - A write held back for a stale read that the server then refused, or that was never sent on.
 
+## Two more commands
+
+The package installs two commands beside the proxy. Their plans take the same setup and cleanup steps. From a clone of the repository they are `npm run survey --` and `npm run evaluate:mcp --`.
+
+`faultline-mcp-survey` needs no agent and no model. For each write tool in its plan it makes the call, loses the reply, makes the identical call again, and counts what the server holds. It takes `--url` too. `faultline-mcp-survey --help` shows a plan, and `docs/SURVEY.md` in the repository has the results for seven servers.
+
+`faultline-mcp-evaluate` puts a Claude model in the agent's place and repeats one task for a number of trials. It spends money, so it asks for `--accept-costs`, an API key and a model, and it needs `@anthropic-ai/sdk` installed beside it. See `docs/LIVE-EVALUATION.md` in the repository.
+
 ## As a library
 
 ```ts
@@ -206,14 +224,14 @@ proxy.checkTrace({ label: 'One write', tool: 'create_note', count: 'ran', max: 1
 console.log(formatReport(proxy.report()));
 ```
 
-`runSteps(upstream, steps)` runs setup or cleanup steps. `proxy.server()` returns an MCP server you can connect to any transport. Pass your own `lab` from `faultline-sdk` to use a simulated clock or to add checks in code. Give each proxy a lab of its own, because the trace tells calls apart by tool and call number.
+`connectRemote(url, { bearer })` connects to a server over HTTP in place of `connectUpstream`. `runSteps(upstream, steps)` runs setup or cleanup steps. `proxy.server()` returns an MCP server you can connect to any transport. Pass your own `lab` from `faultline-sdk` to use a simulated clock or to add checks in code. Give each proxy a lab of its own, because the trace tells calls apart by tool and call number.
 
 With a `stale-read` in the plan, call `await proxy.settle()` once the agent is done, before your own checks, cleanup or `report()`. It sends on a write the proxy is still holding. `proxy.check` does this itself. Take the result from `proxy.report()`, which fails a run whose held write was never sent. The lab's own `result()` can't see that. The wait before the agent is told runs on the lab's clock, as rate limits do, so on a simulated clock it takes no real time.
 
 ## Limits
 
 - The fault is injected between the agent and the server. The proxy can't make the server's own calls to its backend fail, so it won't find a server that mishandles a timeout from the API behind it.
-- It starts stdio servers only. Remote servers over HTTP aren't supported yet.
+- Over HTTP it sends a bearer token or nothing. A server that needs an OAuth sign-in isn't supported. The runner command only starts servers, and has no `--url`.
 - Tools, resources and prompts are passed through. Notifications, sampling and elicitation are not.
 - A state check counts text matches. It can't compare fields or follow pagination, so write the read call to return everything you need on one page.
 - Cleanup can only do what the server's tools can. A server with no delete tool can be tidied, by closing or archiving, but not emptied.
@@ -223,7 +241,7 @@ With a `stale-read` in the plan, call `await proxy.settle()` once the agent is d
 - The proxy can't know how long a held write would have taken. The agent hears of it after about 100 ms, where with no `stale-read` it hears as soon as the server has answered. For a client that sends calls without waiting for answers, a call inside that time counts as made alongside the write and a later one as made after its failure, so a read-before-retry check can come out differently from the same plan without the `stale-read`.
 - The first call after a held write waits for the write to reach the server and be answered, so it takes that much longer.
 - The trace and report hold tool arguments and results. Treat the report file like the data it came from.
-- It has run against the test server in this repository, the official MCP memory server and GitHub's MCP server. `stale-read` has only run against the test server. No one outside the project has used it.
+- It has run against the test server in this repository, the official MCP memory server and GitHub's MCP server. `stale-read` and `--url` have only run against the test server. No one outside the project has used it.
 
 ## License
 

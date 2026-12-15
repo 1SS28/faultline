@@ -14,19 +14,46 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run build:site
-      - run: npm run build:sdk
-      - run: npm run build:mcp
-      # the two packages as npm would ship them: packed, installed somewhere empty, and started
-      - name: Install and start the packaged proxy
-        run: |
-          mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
-          npm init -y > /dev/null
-          npm install "$(npm pack --silent "$GITHUB_WORKSPACE/packages/sdk")" "$(npm pack --silent "$GITHUB_WORKSPACE/packages/mcp")"
-          npx faultline-mcp-proxy --help
       - run: npm test
       - run: npm run demo
       - run: npm run faultline -- run timeout-after-commit resilient
       - run: npm run evaluate -- --provider fixture --agent resilient --trials 2
+  # each package on every Node version it claims, installed from the tarball npm would ship
+  packages:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20, 22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # packing builds them, on the Node this repository is developed on
+      - name: Pack both packages
+        run: |
+          mkdir "$RUNNER_TEMP/consumer" && cd "$RUNNER_TEMP/consumer"
+          npm pack --silent "$GITHUB_WORKSPACE/packages/sdk" "$GITHUB_WORKSPACE/packages/mcp"
+          cp "$GITHUB_WORKSPACE"/tests/packed/*.mjs .
+          npm init -y > /dev/null
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: The SDK, somewhere empty
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          npm install ./faultline-sdk-*.tgz
+          node sdk.mjs
+      # the proxy package asks for Node 20
+      - name: The proxy, the survey and the runner
+        if: matrix.node >= 20
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          npm install ./faultline-sdk-*.tgz ./faultline-mcp-proxy-*.tgz
+          node mcp.mjs
   infra:
     runs-on: ubuntu-latest
     steps:

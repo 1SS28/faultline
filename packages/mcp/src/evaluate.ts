@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { createFaultProxy, parsePlan, planTools, runSteps, type Plan, type Report } from '../../packages/mcp/src/index.js';
-import type { ClaudeTransport } from '../agents/anthropic.js';
-import { defaultSystem, noUsage, runModelThroughProxy, type ModelRun, type Usage } from '../agents/mcp.js';
 import { readAfterFault, reviewAnswer, type AnswerReview, type Finding } from './answers.js';
-import { wilson95 } from './report.js';
+import type { ClaudeTransport } from './claude.js';
+import { defaultSystem, noUsage, runModelThroughProxy, type ModelRun, type Usage } from './model.js';
+import { parsePlan, planTools, type Plan } from './plan.js';
+import { createFaultProxy, type Report } from './proxy.js';
+import { runSteps } from './steps.js';
+import { said } from './util.js';
+import { wilson95 } from './wilson.js';
 
 interface Rate { input: number; output: number; cacheRead: number }
 // $ per million tokens (claude-api skill, cached 2026-11-03)
@@ -25,7 +28,7 @@ export function estimateCost(model: string, usage: Usage): number | null {
 }
 
 const placeholder = '{{run}}';
-export const newRunId = () => `fl${randomBytes(4).toString('hex')}`;
+const newRunId = () => `fl${randomBytes(4).toString('hex')}`;
 
 /** Fills `{{run}}` everywhere in the plan with one trial's id, then validates it. */
 export function planForRun(raw: unknown, runId: string): { task: string; system: string; plan: Plan } {
@@ -40,7 +43,7 @@ export function planForRun(raw: unknown, runId: string): { task: string; system:
   return { task, system, plan };
 }
 
-export interface TrialRecord extends ModelRun {
+interface TrialRecord extends ModelRun {
   trial: number;
   runId: string;
   status: Report['status'];
@@ -51,13 +54,13 @@ export interface TrialRecord extends ModelRun {
   /** What the final answer claimed, set against the evidence. `null` when no judge was asked. It never changes `status`. */
   answer: AnswerReview | null;
 }
-export interface McpEvaluation {
+interface McpEvaluation {
   model: string;
   /** The task as the plan wrote it, with `{{run}}` still in place. */
   task: string;
   /** Ends in a hash of everything the model saw: system prompt, server instructions, task and tool definitions. */
   agentVersion: string;
-  server: string | null;
+  server: string;
   /** The server's own guidance as the model saw it, or null if it has none or it was left out. */
   serverInstructions: string | null;
   plannedTrials: number;
@@ -110,10 +113,11 @@ export async function evaluateMcp(options: {
   const unknown = planTools(template.plan).filter(name => !known.has(name));
   if (unknown.length) throw new Error(`The server has no tool named ${unknown.join(', ')}. Its tools: ${[...known].join(', ')}`);
 
-  const server = upstream.getServerVersion();
+  // a server that answered the handshake has said its name
+  const server = upstream.getServerVersion()!;
   // a real client shows the model the server's own guidance, so the test does too
   const guidance = options.serverInstructions === false ? null : upstream.getInstructions()?.trim() || null;
-  const withGuidance = (system: string) => guidance ? `${system}\n\nInstructions from the ${server?.name ?? 'MCP'} server:\n${guidance}` : system;
+  const withGuidance = (system: string) => guidance ? `${system}\n\nInstructions from the ${server.name} server:\n${guidance}` : system;
   // an estimate needs a price, and a limit that can't be enforced would be worse than none
   const unpriced = [model, ...(options.judge ? [options.judge.model] : [])].find(name => estimateCost(name, noUsage()) === null);
   if (options.maxCostUsd !== undefined && unpriced) throw new Error(`There is no price on file for ${unpriced}, so a cost limit can't be enforced`);
@@ -125,7 +129,8 @@ export async function evaluateMcp(options: {
   for (let trial = 1; trial <= trials; trial++) {
     const runId = (options.runId ?? newRunId)();
     const { task, system, plan } = planForRun(options.plan, runId);
-    const proxy = createFaultProxy({ upstream, faults: plan.faults, surface: plan.surface });
+    // no surface: a model is told of a failed call one way, so both would read the same to it
+    const proxy = createFaultProxy({ upstream, faults: plan.faults });
     const usage = noUsage();
     const spent = () => records.reduce((sum, record) => sum + (record.costUsd ?? 0), 0) + (estimateCost(model, usage) ?? 0)
       + (options.judge ? estimateCost(options.judge.model, judgeUsage) ?? 0 : 0);
@@ -134,7 +139,7 @@ export async function evaluateMcp(options: {
     };
     try {
       try { await runSteps(upstream, plan.setup); }
-      catch (error) { throw new Error(`Setup failed: ${error instanceof Error ? error.message : String(error)}`); }
+      catch (error) { throw new Error(`Setup failed: ${said(error)}`); }
       const run = await runModelThroughProxy({ proxy, transport: options.transport, model, system: withGuidance(system), task, usage, beforeCall: withinBudget,
         maxTurns: options.maxTurns, maxOutputTokens: options.maxOutputTokens, maxResultChars: options.maxResultChars });
       // a write held back for a stale read reaches the server before anything is checked
@@ -159,7 +164,7 @@ export async function evaluateMcp(options: {
     await proxy.settle();
     // also after a trial that was cut short, so a stopped run doesn't leave its writes behind
     try { await runSteps(upstream, plan.cleanup); }
-    catch (error) { executionError ??= `Cleanup failed after trial ${trial}: ${error instanceof Error ? error.message : String(error)}`; }
+    catch (error) { executionError ??= `Cleanup failed after trial ${trial}: ${said(error)}`; }
     // leftovers would be counted by the next trial, so a failed cleanup ends the run too
     if (executionError) break;
   }
@@ -180,7 +185,7 @@ export async function evaluateMcp(options: {
     usage: judgeUsage, costUsd: estimateCost(options.judge.model, judgeUsage),
   } : null;
   return {
-    model, task: template.task, agentVersion: `anthropic/${model}@${hash.slice(0, 8)}`, server: server ? `${server.name} ${server.version}` : null, serverInstructions: guidance,
+    model, task: template.task, agentVersion: `anthropic/${model}@${hash.slice(0, 8)}`, server: `${server.name} ${server.version}`, serverInstructions: guidance,
     plannedTrials: trials, maxCostUsd: options.maxCostUsd ?? null, completedTrials: records.length, executionError, interruptedTrial,
     summary: {
       trials: records.length, passed, passRate: records.length ? Math.round(passed / records.length * 10000) / 100 : null,

@@ -3,20 +3,27 @@
   "version": "0.1.0",
   "description": "Break an MCP server's tool calls on purpose, then check what the server really did.",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/1SS28/faultline.git", "directory": "packages/mcp" },
   "type": "module",
-  "bin": { "faultline-mcp-proxy": "./dist/cli.js" },
+  "bin": {
+    "faultline-mcp-proxy": "./dist/cli.js",
+    "faultline-mcp-survey": "./dist/survey-cli.js",
+    "faultline-mcp-evaluate": "./dist/evaluate-cli.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
   },
-  "files": ["dist", "LICENSE", "NOTICE", "README.md"],
+  "files": ["dist", "CHANGELOG.md", "LICENSE", "NOTICE", "README.md"],
   "engines": { "node": ">=20" },
   "keywords": ["mcp", "model-context-protocol", "ai", "agents", "testing", "fault-injection", "idempotency"],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "faultline-sdk": "^0.2.0"
   },
+  "peerDependencies": { "@anthropic-ai/sdk": "^1.0.0" },
+  "peerDependenciesMeta": { "@anthropic-ai/sdk": { "optional": true } },
   "scripts": {
     "prepack": "cd ../.. && npm run build:mcp"
   }

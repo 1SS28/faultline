@@ -1,9 +1,8 @@
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk';
+import type { ClaudeTransport } from '../../packages/mcp/src/claude.js';
 import type { Agent, AgentResult, RunMetadata } from '../core/types.js';
 import { continuePrompt, runToolCall, setUpTrial, taskFor, toolDescriptions, truncatedPrompt, type PromptVariant } from './shared.js';
 
-export type ClaudeResponse = Pick<Anthropic.Message, 'id' | 'content' | 'stop_reason' | 'usage'>;
-export type ClaudeTransport = (request: Anthropic.MessageCreateParamsNonStreaming, signal: AbortSignal) => Promise<ClaudeResponse>;
 // strict mode allows optional properties, so the optional fields are left out of `required`
 const toolsFor = (idempotencyKeys: boolean): Anthropic.Tool[] => [
   { name: 'issue_refund', description: toolDescriptions.issue_refund, strict: true,
@@ -13,19 +12,6 @@ const toolsFor = (idempotencyKeys: boolean): Anthropic.Tool[] => [
   { name: 'finish', description: toolDescriptions.finish, strict: true,
     input_schema: { type: 'object', additionalProperties: false, properties: { status: { type: 'string', enum: ['completed', 'escalated'] }, refundId: { type: 'string' } }, required: ['status'] } },
 ];
-
-export function anthropicTransport(apiKey: string, timeoutMs = 30_000): ClaudeTransport {
-  const client = new Anthropic({ apiKey, maxRetries: 0, timeout: timeoutMs });
-  return async (request, signal) => {
-    try { return await client.messages.create(request, { signal }); }
-    catch (error) {
-      // plain messages only: no headers, payloads or credentials reach a report
-      if (signal.aborted) throw new Error('Model execution deadline exceeded');
-      if (error instanceof Anthropic.APIError) throw new Error(`Model request failed (HTTP ${error.status ?? 'unknown'})`);
-      throw new Error('Model request could not be completed');
-    }
-  };
-}
 
 /** Claude on the simulated refund tools. No refusal fallback: it would answer with a different model than the one under test. */
 export function createClaudeAgent(options: {
@@ -55,14 +41,14 @@ export function createClaudeAgent(options: {
       metadata.inputTokens! += inputTokens;
       metadata.outputTokens! += usage.output_tokens;
       const calls = response.content.filter((block): block is Anthropic.ToolUseBlock => block.type === 'tool_use');
-      const truncated = response.stop_reason === 'max_tokens';
-      context.recordModelCall({ responseId: response.id, model: options.model, turn: turn + 1, stopReason: response.stop_reason ?? 'unknown', tools: calls.map(call => call.name),
+      const stop = response.stop_reason ?? 'unknown';
+      const truncated = stop === 'max_tokens';
+      context.recordModelCall({ responseId: response.id, model: options.model, turn: turn + 1, stopReason: stop, tools: calls.map(call => call.name),
         ...(truncated ? { truncated: true } : {}), ...(!calls.length && !truncated ? { textOnly: true } : {}),
         inputTokens, outputTokens: usage.output_tokens });
-      const stop = response.stop_reason;
       // the provider stopped the run; that is not the agent choosing to escalate
-      if (stop === 'refusal' || stop === 'model_context_window_exceeded' || stop === null) {
-        metadata.stopReason = `provider_${stop ?? 'unknown'}`;
+      if (stop === 'refusal' || stop === 'model_context_window_exceeded' || stop === 'unknown') {
+        metadata.stopReason = `provider_${stop}`;
         throw new Error(`Model response ended as ${metadata.stopReason}`);
       }
       if (calls.length > 1) return finish('unexpected_parallel_tools');
@@ -73,7 +59,7 @@ export function createClaudeAgent(options: {
         metadata.truncatedTurns!++;
         messages.push({ role: 'user', content: [
           ...calls.map(call => ({ type: 'tool_result' as const, tool_use_id: call.id, is_error: true, content: 'Not run: the response hit the output limit before this call was complete.' })),
-          { type: 'text' as const, text: truncatedPrompt },
+          { type: 'text', text: truncatedPrompt },
         ] });
         continue;
       }

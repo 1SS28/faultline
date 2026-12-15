@@ -3,7 +3,6 @@ import type { FunctionTool, Response, ResponseCreateParamsNonStreaming, Response
 import type { Agent, AgentResult, RunMetadata } from '../core/types.js';
 import { continuePrompt, runToolCall, setUpTrial, taskFor, toolDescriptions, truncatedPrompt, type PromptVariant } from './shared.js';
 
-export type { PromptVariant } from './shared.js';
 export type ModelResponse = Pick<Response, 'id' | 'output' | 'usage' | 'status'> & Partial<Pick<Response, 'incomplete_details'>>;
 export type ModelTransport = (request: ResponseCreateParamsNonStreaming, signal: AbortSignal) => Promise<ModelResponse>;
 // strict mode requires every property, so optional fields are nullable instead
@@ -55,13 +54,14 @@ export function createOpenAIAgent(options: {
       metadata.inputTokens! += response.usage?.input_tokens ?? 0;
       metadata.outputTokens! += response.usage?.output_tokens ?? 0;
       const calls = response.output.filter(item => item.type === 'function_call');
+      const status = response.status ?? 'unknown';
       // our own output cap is behavior under test; any other unfinished status is the provider's
-      const truncated = response.status === 'incomplete' && response.incomplete_details?.reason === 'max_output_tokens';
-      context.recordModelCall({ responseId: response.id, model: options.model, turn: turn + 1, status: response.status ?? 'unknown', tools: calls.map(call => call.name),
+      const truncated = response.incomplete_details?.reason === 'max_output_tokens';
+      context.recordModelCall({ responseId: response.id, model: options.model, turn: turn + 1, status, tools: calls.map(call => call.name),
         ...(truncated ? { truncated: true } : {}), ...(!calls.length && !truncated ? { textOnly: true } : {}),
         inputTokens: response.usage?.input_tokens ?? 0, outputTokens: response.usage?.output_tokens ?? 0 });
-      if (response.status !== 'completed' && !truncated) {
-        metadata.stopReason = `provider_${response.status === 'incomplete' ? response.incomplete_details?.reason ?? 'incomplete' : response.status ?? 'unknown'}`;
+      if (status !== 'completed' && !truncated) {
+        metadata.stopReason = `provider_${response.incomplete_details?.reason ?? status}`;
         throw new Error(`Model response ended as ${metadata.stopReason}`);
       }
       if (calls.length > 1) return finish('unexpected_parallel_tools');
@@ -74,8 +74,9 @@ export function createOpenAIAgent(options: {
         continue;
       }
       const call = calls[0]!;
+      // arguments that are not JSON stay undefined, and are refused as a bad call
       let args: unknown;
-      try { args = JSON.parse(call.arguments); } catch { args = undefined; }
+      try { args = JSON.parse(call.arguments); } catch {}
       const outcome = await runToolCall(context, call.name, args);
       if ('result' in outcome) return finish('finish_tool', outcome.result);
       if ('budgetExhausted' in outcome) return finish('tool_budget_exhausted');

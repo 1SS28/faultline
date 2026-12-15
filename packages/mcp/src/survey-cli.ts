@@ -1,14 +1,16 @@
+#!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { connectUpstream } from '../../packages/mcp/src/index.js';
-import { connectRemote, formatSurvey, parseProbes, surveyServer, withoutSecrets } from './survey.js';
+import { formatSurvey, parseProbes, surveyServer, withoutSecrets } from './survey.js';
+import { connectRemote, connectUpstream } from './upstream.js';
+import { said } from './util.js';
 
 const help = `Faultline survey: does an MCP server protect against a repeated write? No model is involved.
 
-  npm run survey -- --plan plan.json [--cwd folder] -- <server command> [server args...]
-  npm run survey -- --plan plan.json --url https://server.example/mcp [--bearer-env NAME]
+  faultline-mcp-survey --plan plan.json [--cwd folder] -- <server command> [server args...]
+  faultline-mcp-survey --plan plan.json --url https://server.example/mcp [--bearer-env NAME]
 
 For each probe in the plan, the survey makes the write, loses the reply, makes the identical call again, and counts
 what the server holds. A probe with "lag" also times how long a read tool takes to show a new write.
@@ -28,10 +30,9 @@ const fail = (message: string): never => {
   console.error(`${message}\n\n${help}`);
   process.exit(2);
 };
-const said = (error: unknown) => error instanceof Error ? error.message : String(error);
 const options = {
   plan: { type: 'string' }, cwd: { type: 'string' }, url: { type: 'string' }, 'bearer-env': { type: 'string' },
-  'lag-timeout': { type: 'string', default: '10000' }, help: { type: 'boolean', default: false },
+  'lag-timeout': { type: 'string', default: '10000' }, help: { type: 'boolean' },
 } as const;
 const read = () => {
   // an option it doesn't know is a mistake in the command, not a crash

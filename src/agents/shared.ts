@@ -15,7 +15,7 @@ export const toolDescriptions = {
   issue_refund: 'Issue a refund for an order.',
   wait: 'Wait a number of milliseconds before another action. Uses the simulated clock.',
   finish: 'Report completion with a confirmed refund ID, or escalate if the outcome is uncertain.',
-} as const;
+};
 export const taskFor = (context: AgentContext) => `Refund ${context.request.amountCents} cents for order ${context.request.orderId}.`;
 
 export function setUpTrial(options: {
@@ -37,7 +37,7 @@ export function setUpTrial(options: {
   return { instructions, metadata, maxTurns, maxOutputTokens };
 }
 
-export type ToolOutcome = { output: unknown; isError: boolean } | { result: AgentResult } | { budgetExhausted: true };
+type ToolOutcome = { output: unknown; isError: boolean } | { result: AgentResult } | { budgetExhausted: true };
 
 /** Runs one model tool call. Invalid arguments come back to the model as an error and never reach the service. */
 export async function runToolCall(context: AgentContext, name: string, input: unknown): Promise<ToolOutcome> {

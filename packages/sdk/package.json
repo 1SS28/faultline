@@ -3,13 +3,14 @@
   "version": "0.2.0",
   "description": "Inject tool failures into an AI agent's tools, then check what really happened.",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/1SS28/faultline.git", "directory": "packages/sdk" },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
   },
-  "files": ["dist", "LICENSE", "NOTICE", "README.md"],
+  "files": ["dist", "CHANGELOG.md", "LICENSE", "NOTICE", "README.md"],
   "sideEffects": false,
   "engines": { "node": ">=18" },
   "keywords": ["ai", "agents", "testing", "fault-injection", "tool-use", "idempotency"],

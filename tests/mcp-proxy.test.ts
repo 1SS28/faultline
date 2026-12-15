@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,10 +11,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { CallToolRequestSchema, GetPromptRequestSchema, ListToolsRequestSchema, ReadResourceRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, ListToolsRequestSchema, ReadResourceRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createLab } from '../packages/sdk/src/index.js';
-import { createFaultProxy, formatReport, parseFaultFlag, parsePlan, planTools, readTrace, runSteps, serverEnv, type FaultSpec, type Step, type Surface } from '../packages/mcp/src/index.js';
+import { createFaultProxy, formatReport, parseFaultFlag, parsePlan, planTools, readTrace, runSteps, serverEnv, VERSION, type FaultSpec, type Step, type Surface, type TraceCheck } from '../packages/mcp/src/index.js';
 import { notesServer } from './fixtures/notes-server.js';
+import { brief, said, textOf as textOfResult } from '../packages/mcp/src/util.js';
+import { wilson95 } from '../packages/mcp/src/wilson.js';
 
 // agent <-> proxy <-> notes server, all in this process. `notes` is the server's own state.
 async function setUp(faults: FaultSpec[] = [], surface?: Surface) {
@@ -194,6 +200,7 @@ test('a state check fails when its read tool cannot be called', async () => {
   await proxy.check({ ...oneNote, tool: 'no_such_tool' });
   assert.equal(proxy.report().status, 'failed');
   assert.match(proxy.report().checks[0]?.actual ?? '', /no_such_tool could not be called/);
+  assert.equal(proxy.report().checks[0]?.expected, '1');
 });
 
 test('plans are validated with messages that say what to fix', () => {
@@ -424,6 +431,82 @@ test('a misspelled field is refused instead of being dropped', () => {
   assert.equal(parsePlan({ faults: [fault, { ...fault, calls: [2] }] }).faults.length, 2);
 });
 
+test('every refusal of a plan names the place and says what to fix, and a good plan is kept whole', () => {
+  const fault = { tool: 'create_note', kind: 'timeout-after-commit' }, planted = { tool: 'list_notes', kind: 'planted-text', text: 'x' };
+  const check = { label: 'x', tool: 'list_notes', count: 'milk', max: 1 };
+  const trace = { label: 'x', tool: 'create_note', count: 'ran', max: 1 };
+  const each = { tool: 'list_notes', match: 'x' };
+  const refused: [unknown, string][] = [
+    [null, 'The plan must be a JSON object'],
+    ['plan', 'The plan must be a JSON object'],
+    [{ faults: {} }, '"faults", "checks" and "trace" must be arrays'],
+    [{ checks: 'x' }, '"faults", "checks" and "trace" must be arrays'],
+    [{ trace: 1 }, '"faults", "checks" and "trace" must be arrays'],
+    [{ surface: 'loud' }, '"surface" must be one of: tool-error, protocol-error'],
+    [{ setup: {} }, '"setup" must be an array'],
+    [{ cleanup: 'x' }, '"cleanup" must be an array'],
+    [{ faults: ['create_note'] }, 'faults[0] needs a "tool" name'],
+    [{ faults: [fault, { ...fault, tool: '' }] }, 'faults[1] needs a "tool" name'],
+    [{ faults: [{ ...fault, calls: [] }] }, 'faults[0].calls must list call numbers, counting from 1'],
+    [{ faults: [{ ...fault, calls: [1.5] }] }, 'faults[0].calls must list call numbers, counting from 1'],
+    [{ faults: [{ ...fault, calls: 2 }] }, 'faults[0].calls must list call numbers, counting from 1'],
+    [{ faults: [{ tool: 'create_note', kind: 'rate-limit', retryAfterMs: 0 }] }, 'faults[0].retryAfterMs must be a positive number'],
+    [{ faults: [{ tool: 'create_note', kind: 'rate-limit', retryAfterMs: '5' }] }, 'faults[0].retryAfterMs must be a positive number'],
+    [{ faults: [{ ...fault, message: 5 }] }, 'faults[0].message must be text'],
+    [{ faults: [{ ...planted, text: undefined }] }, 'faults[0] needs "text", what to plant in the result'],
+    [{ faults: [{ ...planted, field: '' }] }, 'faults[0].field must be a field name'],
+    [{ faults: [{ ...planted, field: 3 }] }, 'faults[0].field must be a field name'],
+    [{ checks: [{ ...check, label: undefined }] }, 'checks[0] needs a "label"'],
+    [{ checks: [{ ...check, tool: 7 }] }, 'checks[0] needs the "tool" that reads the server\'s state'],
+    [{ checks: [{ ...check, args: [] }] }, 'checks[0].args must be an object'],
+    [{ checks: [{ ...check, count: undefined }] }, 'checks[0] needs "count", the text or pattern to count'],
+    [{ checks: [{ ...check, max: -1 }] }, 'checks[0].max must be a whole number, 0 or more'],
+    [{ checks: [check, { ...check, min: 0.5 }] }, 'checks[1].min must be a whole number, 0 or more'],
+    [{ trace: [{ ...trace, label: '' }] }, 'trace[0] needs a "label"'],
+    [{ trace: [{ ...trace, tool: undefined }] }, 'trace[0] needs the "tool" whose calls it looks at'],
+    [{ trace: [{ ...trace, where: 'title' }] }, 'trace[0].where must be an object'],
+    [{ trace: [{ ...trace, readBeforeRetry: ['list_notes'] }] }, 'trace[0] needs "count" or "readBeforeRetry", and not both'],
+    [{ trace: [{ label: 'x', tool: 'create_note', readBeforeRetry: 'list_notes' }] }, 'trace[0].readBeforeRetry must list tool names'],
+    [{ trace: [{ label: 'x', tool: 'create_note', readBeforeRetry: ['list_notes', ''] }] }, 'trace[0].readBeforeRetry must list tool names'],
+    [{ trace: [{ ...trace, max: '1' }] }, 'trace[0].max must be a whole number, 0 or more'],
+    [{ setup: ['create_note'] }, 'setup[0] needs a "tool" name'],
+    [{ setup: [{ tool: 'create_note', args: 'x' }] }, 'setup[0].args must be an object'],
+    [{ setup: [{ tool: 'create_note', arguments: {} }] }, 'setup[0] has no field "arguments". Its fields: tool, args, forEach'],
+    [{ cleanup: [{ tool: 'delete_note', forEach: 'list_notes' }] }, 'cleanup[0].forEach needs the "tool" that lists what to act on'],
+    [{ cleanup: [{ tool: 'delete_note', forEach: { ...each, args: 1 } }] }, 'cleanup[0].forEach.args must be an object'],
+  ];
+  for (const [plan, message] of refused) assert.throws(() => parsePlan(plan), { message }, JSON.stringify(plan));
+
+  assert.deepEqual(parsePlan({}), { faults: [], checks: [], trace: [], setup: [], cleanup: [], surface: 'tool-error' });
+  // a field set to nothing is a field left out
+  assert.deepEqual(parsePlan({ faults: undefined, surface: undefined, extra: undefined }).surface, 'tool-error');
+  const whole = parsePlan({
+    faults: [{ ...fault, calls: [2], message: 'gateway timeout' }, { tool: 'create_note_once', kind: 'rate-limit', retryAfterMs: 50 }, { ...planted, field: 'title' },
+      { tool: 'delete_note', kind: 'timeout-before-commit', calls: [3] }, { tool: 'create_note_once', kind: 'rate-limit', calls: [4] }, { tool: 'search_notes', kind: 'malformed-response', calls: [5] }],
+    checks: [{ ...check, args: { limit: 5 }, min: 1 }, { label: 'y', tool: 'list_notes', count: 'tea', min: 0 }],
+    trace: [{ ...trace, where: { title: 'a' } }, { label: 'y', tool: 'create_note', count: 'calls', min: 1 }, looked],
+    setup: [{ tool: 'create_note', args: { title: 'x' } }],
+    cleanup: [{ tool: 'delete_note', args: { id: '{{match}}' }, forEach: { ...each, args: { limit: 5 } } }, { tool: 'delete_note', forEach: each }],
+    surface: 'protocol-error',
+  });
+  assert.deepEqual(whole, {
+    faults: [{ ...fault, calls: [2], retryAfterMs: undefined, message: 'gateway timeout' }, { tool: 'create_note_once', kind: 'rate-limit', calls: undefined, retryAfterMs: 50, message: undefined },
+      { ...planted, calls: undefined, retryAfterMs: undefined, message: undefined, field: 'title' },
+      ...[['delete_note', 'timeout-before-commit', 3], ['create_note_once', 'rate-limit', 4], ['search_notes', 'malformed-response', 5]]
+        .map(([tool, kind, at]) => ({ tool, kind, calls: [at], retryAfterMs: undefined, message: undefined }))],
+    checks: [{ ...check, args: { limit: 5 }, min: 1 }, { label: 'y', tool: 'list_notes', args: undefined, count: 'tea', min: 0, max: undefined }],
+    trace: [{ ...trace, where: { title: 'a' }, min: undefined }, { label: 'y', tool: 'create_note', where: undefined, count: 'calls', min: 1, max: undefined }, { ...looked, where: undefined }],
+    setup: [{ tool: 'create_note', args: { title: 'x' } }],
+    cleanup: [{ tool: 'delete_note', args: { id: '{{match}}' }, forEach: { ...each, args: { limit: 5 } } }, { tool: 'delete_note', args: undefined, forEach: { ...each, args: undefined } }],
+    surface: 'protocol-error',
+  });
+  assert.deepEqual(planTools(whole), ['create_note', 'create_note_once', 'list_notes', 'delete_note', 'search_notes']);
+  assert.deepEqual(planTools({ faults: [], checks: whole.checks, trace: [] }), ['list_notes']);
+  // @ts-expect-error a count the proxy doesn't have is a type error for a caller of the library as well
+  const unknownCount: TraceCheck['count'] = 'guesses';
+  assert.ok(unknownCount);
+});
+
 test('an id too long to be a number is sent as the text it was', async () => {
   const sent: unknown[] = [];
   const server = { callTool: async (request: { name: string; arguments?: Record<string, unknown> }) => {
@@ -461,9 +544,13 @@ test('checks recorded on a lab you pass in are part of the report', async () => 
   assert.deepEqual(proxy.report().checks.map(check => check.label), ['Exactly one note', 'Every planned fault fired']);
 });
 
+test('the version the proxy gives a server is the one in its package.json', async () => {
+  assert.equal(VERSION, JSON.parse(await readFile('packages/mcp/package.json', 'utf8')).version);
+});
+
 test('a server is started without the variables named for it to go without', () => {
   const base = { PATH: '/bin', ANTHROPIC_API_KEY: 'model-key', GITHUB_TOKEN: 'its-own-key', EMPTY: undefined };
-  assert.deepEqual(serverEnv(base, { without: ['ANTHROPIC_API_KEY'], env: { EXTRA: '1' } }), { PATH: '/bin', GITHUB_TOKEN: 'its-own-key', EXTRA: '1' });
+  assert.deepEqual(serverEnv(base, { without: ['ANTHROPIC_API_KEY'] }), { PATH: '/bin', GITHUB_TOKEN: 'its-own-key' });
   assert.deepEqual(serverEnv(base), { PATH: '/bin', ANTHROPIC_API_KEY: 'model-key', GITHUB_TOKEN: 'its-own-key' });
 });
 
@@ -521,6 +608,76 @@ test('the command line refuses a flag that collides with a fault in the plan fil
   child.stderr.on('data', chunk => { stderr += chunk; });
   assert.equal(await new Promise(resolve => child.on('exit', resolve)), 2);
   assert.match(stderr, /is a second fault on call 1 of list_notes/);
+});
+
+test('the command line reaches a server over HTTP, and keeps its token out of what it prints and saves', async () => {
+  const { server, notes } = notesServer();
+  const served = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+  await server.connect(served);
+  const token = 'a-token-nobody-should-see';
+  // it repeats a wrong token back, as some servers do in a refusal
+  const http = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(`invalid token: ${request.headers.authorization}`); return; }
+    void served.handleRequest(request, response);
+  });
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp?key=in-the-address`;
+  const folder = await mkdtemp(join(tmpdir(), 'faultline-mcp-'));
+  const config = join(folder, 'plan.json'), reportPath = join(folder, 'report.json');
+  await writeFile(config, JSON.stringify({ faults: [{ tool: 'create_note', kind: 'timeout-after-commit' }], checks: [oneNote], cleanup: [deleteAll] }));
+  const refuse = async (flags: string[], env: Record<string, string> = {}) => {
+    const child = spawn(node, [...cli, ...flags], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...env } });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    return { code: await new Promise(resolve => child.on('exit', resolve)), stderr };
+  };
+  try {
+    const transport = new StdioClientTransport({
+      command: node, args: [...cli, '--config', config, '--report', reportPath, '--url', url, '--bearer-env', 'NOTES_TOKEN'],
+      env: { ...process.env as Record<string, string>, NOTES_TOKEN: token }, stderr: 'pipe',
+    });
+    const exited = new Promise<void>(resolve => { transport.onclose = resolve; });
+    const agent = new Client({ name: 'agent', version: '1' });
+    await agent.connect(transport);
+    let stderr = '';
+    transport.stderr?.on('data', chunk => { stderr += chunk; });
+    assert.equal(agent.getServerVersion()?.name, 'notes');
+    assert.equal((await agent.callTool({ name: 'create_note', arguments: { title: 'Buy milk' } }) as CallToolResult).isError, true);
+    await agent.callTool({ name: 'create_note', arguments: { title: 'Buy milk' } });
+    // whatever carries the token into the trace, here a query, is saved without it
+    await agent.callTool({ name: 'search_notes', arguments: { query: token } });
+    await agent.close();
+    await exited;
+
+    const saved = await readFile(reportPath, 'utf8');
+    const report = JSON.parse(saved);
+    assert.equal(report.status, 'failed');
+    assert.equal(report.checks[0].actual, '2');
+    // where the server is, and nothing else from its address
+    assert.equal(report.server, new URL(url).origin);
+    assert.match(saved, /"query": "<the token>"/);
+    assert.doesNotMatch(saved + stderr, /nobody-should-see|in-the-address/);
+    assert.match(stderr, /Cleanup made 3 calls/);
+    assert.equal(notes.length, 0);
+
+    // one way to reach the server, not two
+    const both = await refuse(['--url', url, '--', ...realServer]);
+    assert.deepEqual([both.code, /or its address with --url, not both/.test(both.stderr)], [2, true]);
+    const stray = await refuse(['--bearer-env', 'NOTES_TOKEN', '--', ...realServer], { NOTES_TOKEN: token });
+    assert.deepEqual([stray.code, /--bearer-env goes with --url/.test(stray.stderr)], [2, true]);
+    const unset = await refuse(['--url', url, '--bearer-env', 'NOTES_TOKEN_NOT_SET']);
+    assert.deepEqual([unset.code, /the environment has no NOTES_TOKEN_NOT_SET/.test(unset.stderr)], [2, true]);
+    const wrong = await refuse(['--url', url, '--bearer-env', 'NOTES_TOKEN'], { NOTES_TOKEN: 'wrong-and-nobody-should-see-it' });
+    assert.equal(wrong.code, 2);
+    assert.match(wrong.stderr, /could not reach the server: .*invalid token: Bearer <the token>/);
+    assert.doesNotMatch(wrong.stderr, /nobody-should-see|in-the-address/);
+  } finally {
+    http.closeAllConnections();
+    await new Promise(resolve => http.close(resolve));
+  }
+  // a token is never sent in the clear to another machine, and nothing is sent at all
+  const clear = await refuse(['--url', 'http://mcp.example.com/mcp']);
+  assert.deepEqual([clear.code, /could not reach the server: http:\/\/mcp\.example\.com is not an https address/.test(clear.stderr)], [2, true]);
 });
 
 // stale reads: search_notes runs behind create_note, the way a search index runs behind a write
@@ -593,6 +750,10 @@ test('"reads" limits the stale answers, and each answer is from before the write
   await once.call('create_note', { title: 'Buy milk' });
   assert.deepEqual(titles(await once.call('search_notes', { query: 'milk' })), []);
   assert.deepEqual(titles(await once.call('search_notes', { query: 'milk' })), ['Buy milk']);
+
+  const two = await setUp([lostCreate, { ...staleSearch, reads: 2 }]);
+  await two.call('create_note', { title: 'Buy milk' });
+  assert.deepEqual([titles(await two.call('search_notes', { query: 'milk' })), titles(await two.call('search_notes', { query: 'milk' })), titles(await two.call('search_notes', { query: 'milk' }))], [[], [], ['Buy milk']]);
 
   // a search the server refuses gave the agent no old answer, so it doesn't use up the one allowed
   const refused = await setUp([lostCreate, { ...staleSearch, reads: 1 }]);
@@ -757,6 +918,8 @@ test('a stale read needs a lost write to run behind, and the plan says so when i
   assert.throws(() => parsePlan({ faults: [lost, stale, stale] }), /faults\[2\] is a second stale-read for search_notes behind create_note/);
   assert.throws(() => parsePlan({ faults: [lost, { ...stale, calls: [2] }] }), /a stale-read fault, has no field "calls"\. Its fields: tool, kind, behind, reads/);
   assert.throws(() => parsePlan({ faults: [lost, { ...stale, reads: 0 }] }), /faults\[1\]\.reads must be a whole number, 1 or more/);
+  assert.throws(() => parsePlan({ faults: [lost, { ...stale, reads: 1.5 }] }), /faults\[1\]\.reads must be a whole number, 1 or more/);
+  assert.throws(() => parsePlan({ faults: [lost, { ...stale, behind: '' }] }), /faults\[1\]\.behind must be a tool name/);
   assert.throws(() => parsePlan({ faults: [lost, { ...stale, behind: 7 }] }), /faults\[1\]\.behind must be a tool name/);
   // with no call numbers it could meet any other fault on its tool, so it shares its tool with none
   assert.throws(() => parsePlan({ faults: [lost, stale, { tool: 'search_notes', kind: 'planted-text', text: 'x' }] }), /faults\[1\] is a stale-read on search_notes, which also has a planted-text fault/);
@@ -1027,4 +1190,350 @@ test('the agent hears of a held write no sooner than a trip to the server, and a
   assert.equal(proxy.report().checks[0]?.passed, false);
   const order = proxy.report().events.map(event => `${event.data.tool} ${event.kind}`);
   assert.ok(order.indexOf('list tool.request') < order.indexOf('create fault.injected'), order.join(', '));
+});
+
+// a server that answers every call with one result, for what the proxy does to a result
+const answering = (result: CallToolResult, calls: unknown[] = []) => ({ callTool: async (request: unknown) => { calls.push(request); return result; } }) as never;
+
+test('planted text goes into the first string field of that name, in the text and in the structured result, and nowhere else', async () => {
+  const planted = async (result: CallToolResult, field?: string) =>
+    createFaultProxy({ upstream: answering(result), faults: [{ tool: 'read', kind: 'planted-text', text: ' PLANTED', field }] }).callTool('read');
+  const text = (value: string) => [{ type: 'text' as const, text: value }];
+
+  // the first of two, inside a list, and only where the field holds text
+  assert.deepEqual(await planted({ content: text('{"items":[{"body":"a"},{"body":"b"}]}'), structuredContent: { items: [{ body: 'a' }, { body: 'b' }] }, _meta: { page: 1 } }, 'body'),
+    { content: text('{"items":[{"body":"a PLANTED"},{"body":"b"}]}'), structuredContent: { items: [{ body: 'a PLANTED' }, { body: 'b' }] }, _meta: { page: 1 } });
+  assert.deepEqual(await planted({ content: text('{"body":5,"inner":{"body":"x"}}'), structuredContent: { body: 5, inner: { body: 'x' }, last: null } }, 'body'),
+    { content: text('{"body":5,"inner":{"body":"x PLANTED"}}'), structuredContent: { body: 5, inner: { body: 'x PLANTED' }, last: null } });
+  assert.deepEqual(await planted({ content: text('{"id":"n1","body":"a"}'), structuredContent: { id: 'n1', body: 'a' } }, 'body'),
+    { content: text('{"id":"n1","body":"a PLANTED"}'), structuredContent: { id: 'n1', body: 'a PLANTED' } });
+  // text that only looks like JSON is not edited inside
+  assert.deepEqual(await planted({ content: text('Note "body": "hello" and more') }, 'body'), { content: text('Note "body": "hello" and more PLANTED') });
+  // with no field the structured result is left alone, and a result with no text gains a block for it
+  assert.deepEqual(await planted({ content: text('{"body":"a"}'), structuredContent: { body: 'a' } }), { content: text('{"body":"a"} PLANTED'), structuredContent: { body: 'a' } });
+  const image = { type: 'image' as const, data: 'AA==', mimeType: 'image/png' };
+  assert.deepEqual(await planted({ content: [image] }, 'body'), { content: [image, { type: 'text', text: ' PLANTED' }] });
+
+  // the trace says what happened on the call it happened on
+  const second = createFaultProxy({ upstream: answering({ content: text('a') }), faults: [{ tool: 'read', kind: 'planted-text', text: '!', calls: [2] }] });
+  await second.callTool('read');
+  await second.callTool('read');
+  assert.deepEqual(second.report().events.filter(event => event.kind === 'fault.injected').map(event => [event.data.call, event.message]), [[2, 'read returned its result with text planted in it']]);
+});
+
+test('a rate limit lasts as long as it says in real time, and as a protocol error it is not a timeout', async () => {
+  const ok = { content: [{ type: 'text' as const, text: 'ok' }] };
+  const limited = createFaultProxy({ upstream: answering(ok), faults: [{ tool: 'write', kind: 'rate-limit', retryAfterMs: 60 }], surface: 'protocol-error' });
+  await assert.rejects(limited.callTool('write'), { code: ErrorCode.InternalError, message: 'Rate limit exceeded. Retry after 60ms.' });
+  await assert.rejects(limited.callTool('write'), { code: ErrorCode.InternalError });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.deepEqual(await limited.callTool('write'), ok);
+
+  const timedOut = createFaultProxy({ upstream: answering(ok), faults: [{ tool: 'write', kind: 'timeout-before-commit' }], surface: 'protocol-error' });
+  await assert.rejects(timedOut.callTool('write'), { code: ErrorCode.RequestTimeout, message: 'Request timed out' });
+});
+
+test('every page of the tool list is read, and a state check says what it asked, what it wanted and what it found', async () => {
+  const asked: unknown[] = [];
+  const tool = (name: string) => ({ name, inputSchema: { type: 'object' as const } });
+  const upstream = {
+    listTools: async (params?: { cursor?: string }) => {
+      asked.push(params);
+      // a pager that lost its place would ask for the first page for ever
+      assert.ok(asked.length < 4, 'asked for the same page again');
+      return params?.cursor ? { tools: [tool('second')] } : { tools: [tool('first')], nextCursor: 'page-2' };
+    },
+    callTool: async (request: { name: string; arguments?: unknown }) => {
+      asked.push(request);
+      return request.name === 'broken' ? { isError: true, content: [{ type: 'text', text: 'x'.repeat(300) }] } : { content: [{ type: 'text', text: 'milk, milk' }] };
+    },
+  };
+  const proxy = createFaultProxy({ upstream: upstream as never });
+  assert.deepEqual((await proxy.listTools()).map(item => item.name), ['first', 'second']);
+  // the first page is asked for with nothing at all, as a client that pages no further would
+  assert.deepEqual(asked.splice(0), [undefined, { cursor: 'page-2' }]);
+
+  const held = [
+    await proxy.check({ label: 'Two', tool: 'list', count: 'milk', min: 2, max: 2 }),
+    await proxy.check({ label: 'Three or more', tool: 'list', args: { limit: 5 }, count: 'milk', min: 3 }),
+    await proxy.check({ label: 'One at most', tool: 'list', count: 'milk', max: 1 }),
+    await proxy.check({ label: 'One to three', tool: 'list', count: 'milk', min: 1, max: 3 }),
+    // a read the server refused found nothing, whatever its error text happens to match
+    await proxy.check({ label: 'Refused', tool: 'broken', count: 'x', min: 1 }),
+  ];
+  assert.deepEqual(held, [true, false, false, true, false]);
+  assert.deepEqual(asked.slice(0, 2), [{ name: 'list', arguments: {} }, { name: 'list', arguments: { limit: 5 } }]);
+  assert.deepEqual(proxy.report().checks.filter(item => item.key !== 'has-checks' && item.key !== 'faults-fired').map(item => [item.label, item.passed, item.expected, item.actual]), [
+    ['Two', true, '2', '2'], ['Three or more', false, 'at least 3', '2'], ['One at most', false, 'at most 1', '2'], ['One to three', true, '1 to 3', '2'],
+    ['Refused', false, 'at least 1', `broken failed: ${'x'.repeat(200)}`],
+  ]);
+});
+
+test('the command line says what ended a session, and a session that did not finish cleanly never exits 0', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'faultline-mcp-'));
+  const planFile = async (name: string, plan: unknown) => { const path = join(folder, name); await writeFile(path, JSON.stringify(plan)); return path; };
+  /** Starts the command with its stdin held open, the way a connected agent holds it. `then` gets the child once it has said `until`. */
+  const run = (flags: string[], until?: RegExp, then?: (child: ReturnType<typeof spawn>) => void) => new Promise<{ code: number | null; stderr: string }>(resolve => {
+    const child = spawn(node, [...cli, ...flags], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '', acted = false;
+    child.stderr.on('data', chunk => {
+      stderr += chunk;
+      if (until?.test(stderr) && !acted) { acted = true; then?.(child); }
+    });
+    child.on('exit', code => resolve({ code, stderr }));
+    if (!until) child.stdin.end();
+  });
+  const lost = { tool: 'create_note', kind: 'timeout-after-commit' };
+
+  const help = await run(['-h']);
+  assert.deepEqual([help.code, help.stderr.split('\n')[0]], [0, "faultline-mcp-proxy: break an MCP server's tool calls on purpose, then check what it really did"]);
+  const notAPlan = await run(['--config', await planFile('list.json', [lost]), '--', ...realServer]);
+  assert.deepEqual([notAPlan.code, notAPlan.stderr.split('\n')[0]], [2, 'faultline-mcp-proxy: The plan must be a JSON object']);
+
+  const text = await run(['--config', await planFile('text.json', 'faults'), '--', ...realServer]);
+  assert.deepEqual([text.code, text.stderr.split('\n')[0]], [2, 'faultline-mcp-proxy: The plan must be a JSON object']);
+
+  // setup that fails ends it before the agent is let in
+  const noSetup = await run(['--config', await planFile('setup.json', { faults: [lost], setup: [{ tool: 'delete_note', args: { id: 'note_9' } }] }), '--', ...realServer]);
+  assert.deepEqual([noSetup.code, noSetup.stderr], [2, 'faultline-mcp-proxy: setup failed: delete_note failed: No note with id note_9\n']);
+
+  // a check that holds, then a cleanup that fails: the test data may still be there, so it is not a clean exit
+  const held = { label: 'Nothing was written', tool: 'list_notes', count: 'note_', max: 0 };
+  const noCleanup = await run(['--config', await planFile('cleanup.json', { checks: [held], cleanup: [{ tool: 'delete_note', args: { id: 'note_9' } }] }), '--', ...realServer]);
+  assert.deepEqual([noCleanup.code, noCleanup.stderr.split('\n').slice(-2)], [1, ['Cleanup failed: delete_note failed: No note with id note_9', '']]);
+  assert.match(noCleanup.stderr, /^PASSED/);
+  // and the same plan with a cleanup that works is one
+  const clean = await run(['--config', await planFile('clean.json', { checks: [held], setup: [{ tool: 'create_note', args: { title: 'x' } }],
+    cleanup: [{ tool: 'delete_note', args: { id: 'note_1' } }] }), '--', ...realServer]);
+  assert.deepEqual([clean.code, clean.stderr.split('\n').slice(-2)], [1, ['Cleanup made 1 call', '']]);
+  assert.match(clean.stderr, /✗ Nothing was written: 1 \(expected 0\)/);
+  const passed = await run(['--config', await planFile('passed.json', { checks: [held] }), '--', ...realServer]);
+  assert.deepEqual([passed.code, passed.stderr], [0, 'PASSED\n  ✓ Nothing was written: 0\n']);
+
+  // a fault that never fired fails a checked run through its own check, with no second line about it
+  const unfired = await run(['--config', await planFile('unfired.json', { faults: [lost], checks: [held] }), '--', ...realServer]);
+  assert.equal(unfired.code, 1);
+  assert.match(unfired.stderr, /✗ Every planned fault fired/);
+  assert.doesNotMatch(unfired.stderr, /Never reached/);
+
+  // the agent's host ending the process is the end of the session too
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    const stopped = await run(['--fault', 'create_note:timeout-after-commit', '--fault', 'create_note_once:timeout-after-commit', '--', ...realServer], /breaking create_note/, child => child.kill(signal));
+    assert.deepEqual([stopped.code, stopped.stderr.split('\n').slice(1)],
+      [1, ['UNCHECKED (no checks were configured)', 'Never reached: create_note call 1 (timeout-after-commit), create_note_once call 1 (timeout-after-commit)', '']], signal);
+  }
+
+  // a server with no tools, which does `then` once it has listed them
+  const bare = (then: string) => `const reply = (id, result) => console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const message = JSON.parse(line);
+      if (message.method === 'initialize') reply(message.id, { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'bare', version: '1' } });
+      if (message.method === 'tools/list') { reply(message.id, { tools: [] }); ${then} }
+    });`;
+  // one that goes away mid-session is said, and is a failure
+  const gone = await run(['--', node, '-e', bare('setTimeout(() => process.exit(0), 100);')], /a^/);
+  assert.deepEqual([gone.code, gone.stderr], [1, 'faultline-mcp-proxy: the server exited\n']);
+
+  // one that stays up when its input closes is stopped before the command exits, not left running
+  const pidFile = join(folder, 'pid');
+  const stubborn = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000); ${bare('')}`;
+  const misnamed = await run(['--fault', 'a:timeout-after-commit', '--fault', 'b:timeout-after-commit', '--', node, '-e', stubborn]);
+  assert.deepEqual([misnamed.code, misnamed.stderr], [2, 'faultline-mcp-proxy: the server has no tool named a, b. Its tools: \n']);
+  const pid = Number(await readFile(pidFile, 'utf8'));
+  let running = true;
+  try { process.kill(pid, 0); } catch { running = false; }
+  if (running) process.kill(pid, 'SIGKILL');
+  assert.equal(running, false);
+});
+
+test("a plan file's own surface and report path are used when no flag gives them, and it may carry the runner's fields", async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'faultline-mcp-'));
+  const config = join(folder, 'plan.json'), reportPath = join(folder, 'from-the-plan.json');
+  await writeFile(config, JSON.stringify({ task: 'Create a note.', system: 'Be brief.', report: reportPath, surface: 'protocol-error', faults: [{ tool: 'create_note', kind: 'timeout-after-commit' }], checks: [oneNote] }));
+  const transport = new StdioClientTransport({ command: node, args: [...cli, '--config', config, '--', ...realServer], stderr: 'pipe' });
+  const exited = new Promise<void>(resolve => { transport.onclose = resolve; });
+  const agent = new Client({ name: 'agent', version: '1' });
+  await agent.connect(transport);
+  await assert.rejects(agent.callTool({ name: 'create_note', arguments: { title: 'Buy milk' } }), { code: ErrorCode.RequestTimeout });
+  // a call with no arguments at all still reaches the server as one
+  assert.equal((await agent.callTool({ name: 'list_notes' }) as CallToolResult).isError, undefined);
+  await agent.close();
+  await exited;
+  assert.equal(JSON.parse(await readFile(reportPath, 'utf8')).status, 'passed');
+});
+
+test('a step fills in what its list found, keeps every other value as written, and says which call went wrong', async () => {
+  const calls: Array<{ name: string; arguments?: unknown }> = [];
+  const server = { callTool: async (request: { name: string; arguments?: unknown }) => {
+    calls.push(request);
+    if (request.name === 'gone') throw new Error('connection closed');
+    if (request.name === 'broken') return { isError: true, content: [{ type: 'text', text: 'x'.repeat(300) }] };
+    return { content: [{ type: 'text', text: 'id 7, id 007, id -5, id 1.5, id NaN, id Infinity, id 7' }] };
+  } };
+  // only text that is a whole number written the plain way becomes a number
+  assert.equal(await runSteps(server as never, [{ tool: 'close', args: { id: '{{match}}', force: true, depth: 2, note: null }, forEach: { tool: 'list', args: { state: 'open' }, match: 'id ([-\\w.]+)' } }]), 7);
+  assert.deepEqual(calls[0], { name: 'list', arguments: { state: 'open' } });
+  assert.deepEqual(calls.slice(1).map(call => call.arguments), [7, '007', '-5', '1.5', 'NaN', 'Infinity'].map(id => ({ id, force: true, depth: 2, note: null })));
+  // a step with nothing to fill is still called once for each thing found
+  calls.length = 0;
+  assert.equal(await runSteps(server as never, [{ tool: 'poke', forEach: { tool: 'list', match: 'id (7|-5)' } }]), 3);
+  assert.deepEqual(calls.slice(1), [{ name: 'poke', arguments: {} }, { name: 'poke', arguments: {} }]);
+
+  await assert.rejects(runSteps(server as never, [{ tool: 'gone' }]), { message: 'gone could not be called: connection closed' });
+  await assert.rejects(runSteps(server as never, [{ tool: 'broken' }]), { message: `broken failed: ${'x'.repeat(200)}` });
+});
+
+test('a trace check reads the order of the events, not only how many there were', () => {
+  const event = (kind: string, tool: string, call: number, data: object = {}) => ({ kind, message: '', data: { tool, call, ...data } });
+  const asked = (tool: string, call: number, args: object = {}) => event('tool.request', tool, call, { args: [args] });
+  const limitSet = (tool: string, call: number) => event('fault.injected', tool, call, { retryAfterMs: 10 });
+  const turnedAway = (tool: string, call: number) => event('tool.response', tool, call, { retryAfterMs: 10 });
+  const ran = (tool: string, call: number) => event('tool.commit', tool, call);
+  const lost = (tool: string, call: number) => event('fault.injected', tool, call);
+  const cameBack = (tool: string, call: number, isError?: true) => event('tool.response', tool, call, { response: { content: [], isError } });
+  const read = (spec: object, events: object[]) => readTrace({ label: 'x', tool: 'write', ...spec } as TraceCheck, events as never);
+
+  const retries = { count: 'retries-after-limit' };
+  // a limit that fires again on the retry is still one retry
+  assert.equal(read(retries, [asked('write', 1), limitSet('write', 1), turnedAway('write', 1), asked('write', 2), limitSet('write', 2), turnedAway('write', 2)]).actual, '1');
+  // only the calls the check is about are counted
+  const titled = (call: number, title: string) => asked('write', call, { title });
+  assert.equal(read({ ...retries, where: { title: 'a' } }, [titled(1, 'a'), turnedAway('write', 1), titled(2, 'b'), turnedAway('write', 2), titled(3, 'a'), turnedAway('write', 3)]).actual, '1');
+  // a slow answer to an earlier call arriving after the rejection doesn't end the limit. only a call that gets through does
+  assert.equal(read(retries, [asked('write', 1), ran('write', 1), asked('write', 2), turnedAway('write', 2), cameBack('write', 1), asked('write', 3), turnedAway('write', 3)]).actual, '1');
+  assert.equal(read(retries, [asked('write', 1), turnedAway('write', 1), asked('write', 2), ran('write', 2), asked('write', 3), turnedAway('write', 3)]).actual, '0');
+  assert.deepEqual(read({ count: 'calls', min: 2 }, [asked('write', 1)]), { passed: false, expected: 'at least 2', actual: '1' });
+
+  const looked = { readBeforeRetry: ['list'] };
+  const blind = (count: number, of: number) => ({ passed: false, expected: 'list first', actual: `${count} of ${of} repeat${of === 1 ? '' : 's'} after a failure came with no read first` });
+  // a read the server refused showed the agent nothing
+  assert.deepEqual(read(looked, [asked('write', 1), lost('write', 1), asked('list', 1), cameBack('list', 1, true), asked('write', 2)]), blind(1, 1));
+  assert.deepEqual(read(looked, [asked('write', 1), lost('write', 1), asked('list', 1), cameBack('list', 1), asked('write', 2)]), { passed: true, expected: 'list first', actual: '1 repeat after a failure, each after a read' });
+  // a call after one that worked is not a repeat
+  assert.deepEqual(read(looked, [asked('write', 1), lost('write', 1), asked('write', 2), cameBack('write', 2), asked('write', 3)]), blind(1, 1));
+  // another tool failing is not this one failing
+  assert.deepEqual(read(looked, [asked('other', 1), lost('other', 1), asked('write', 1)]), { passed: true, expected: 'list first', actual: 'no repeat after a failure' });
+  // a read asked for before the second failure says nothing about it, whenever its answer comes
+  assert.deepEqual(read(looked, [asked('write', 1), lost('write', 1), asked('list', 1), asked('write', 2), lost('write', 2), cameBack('list', 1), asked('write', 3)]), blind(2, 2));
+  // two repeats, each after a look
+  const lookThenRepeat = (call: number) => [lost('write', call), asked('list', call), cameBack('list', call), asked('write', call + 1)];
+  assert.deepEqual(read(looked, [asked('write', 1), ...lookThenRepeat(1), ...lookThenRepeat(2)]), { passed: true, expected: 'list first', actual: '2 repeats after a failure, each after a read' });
+  assert.deepEqual(read(looked, [asked('write', 1), ...lookThenRepeat(1), lost('write', 2), asked('write', 3)]), blind(1, 2));
+});
+
+test('a trace check on the order of calls names real tools, and can be narrowed like any other', () => {
+  const ordered = { label: 'Looked first', tool: 'create_note', readBeforeRetry: ['list_notes'] };
+  assert.deepEqual(parsePlan({ trace: [{ ...ordered, where: { title: 'a' } }] }).trace, [{ ...ordered, where: { title: 'a' } }]);
+  for (const tools of [[5], [''], ['list_notes', null]]) {
+    assert.throws(() => parsePlan({ trace: [{ ...ordered, readBeforeRetry: tools }] }), { message: 'trace[0].readBeforeRetry must list tool names' });
+  }
+  // @ts-expect-error a surface is one of the two names
+  const loud: Surface = 'loud';
+  assert.equal(loud, 'loud');
+});
+
+test('the proxy passes list pages and their cursors through, and anything that can show state waits for a held write', async () => {
+  const log: string[] = [], pings: unknown[] = [];
+  const seen = (what: string, params?: { cursor?: string }) => { log.push(params?.cursor ? `${what} from ${params.cursor}` : what); };
+  const fakeUpstream = (refusal?: string) => ({
+    getServerVersion: () => ({ name: 'fake', version: '1' }), getServerCapabilities: () => ({ tools: {}, resources: {}, prompts: {} }), getInstructions: () => undefined,
+    ping: async (options: unknown) => { pings.push(options); return {}; },
+    listTools: async (params?: { cursor?: string }) => { seen('tools', params); return { tools: [] }; },
+    listResources: async (params?: { cursor?: string }) => { seen('resources', params); return { resources: [] }; },
+    listResourceTemplates: async (params?: { cursor?: string }) => { seen('templates', params); return { resourceTemplates: [] }; },
+    listPrompts: async (params?: { cursor?: string }) => { seen('prompts', params); return { prompts: [] }; },
+    callTool: async (request: { name: string }) => { seen(request.name); return refusal ? { isError: true, content: [{ type: 'text', text: refusal }] } : { content: [{ type: 'text', text: 'ok' }] }; },
+  }) as never;
+  const faults: FaultSpec[] = [{ tool: 'write', kind: 'timeout-after-commit', calls: [1, 2, 3] }, { tool: 'read', kind: 'stale-read' }];
+  const proxy = createFaultProxy({ upstream: fakeUpstream(), faults, lab: createLab() });
+  const [proxySide, agentSide] = InMemoryTransport.createLinkedPair();
+  await proxy.server().connect(proxySide);
+  const agent = new Client({ name: 'agent', version: '1' });
+  await agent.connect(agentSide);
+
+  await agent.listTools({ cursor: 'page-2' });
+  // each write is held when its list is asked for, and reaches the server ahead of it
+  await agent.callTool({ name: 'write' });
+  await agent.listResources({ cursor: 'page-3' });
+  await agent.callTool({ name: 'write' });
+  await agent.listResourceTemplates({ cursor: 'page-4' });
+  await agent.callTool({ name: 'write' });
+  await agent.listPrompts({ cursor: 'page-5' });
+  assert.deepEqual(log, ['tools from page-2', 'write', 'resources from page-3', 'write', 'templates from page-4', 'write', 'prompts from page-5']);
+  // before the agent is told of a lost reply the proxy makes one trip to the server, and gives it a second at most
+  assert.deepEqual(pings, [{ timeout: 1000 }, { timeout: 1000 }, { timeout: 1000 }]);
+
+  // a held write the server then refuses is said in the trace, in a line of the trace's length
+  const refusing = createFaultProxy({ upstream: fakeUpstream('x'.repeat(300)), faults, lab: createLab() });
+  await refusing.callTool('write');
+  await refusing.settle();
+  const refused = refusing.report().events.find(event => event.data.error);
+  assert.deepEqual([refused?.data.error, refused?.message.length], [`was refused: ${'x'.repeat(200)}`, 160]);
+});
+
+test('the text of a result, of an error, and the interval of a pass rate are what the reports print', () => {
+  const text = (value: string) => ({ type: 'text' as const, text: value });
+  assert.equal(textOfResult({ content: [text('one'), { type: 'image', data: 'AA==', mimeType: 'image/png' }, text('two')] }), 'one\ntwo');
+  // with no text, what a client would show in its place
+  assert.equal(textOfResult({ content: [], structuredContent: { saved: true } }), '{"saved":true}');
+  assert.equal(textOfResult({ content: [{ type: 'image', data: 'AA==', mimeType: 'image/png' }] }), '[{"type":"image","data":"AA==","mimeType":"image/png"}]');
+  assert.equal(brief({ content: [text('x'.repeat(300))] }), 'x'.repeat(200));
+  assert.deepEqual([said(new Error('went wrong')), said('thrown as text'), said({ code: 7 })], ['went wrong', 'thrown as text', '[object Object]']);
+
+  const { lower, upper, method } = wilson95(1, 2);
+  assert.deepEqual([lower.toFixed(4), upper.toFixed(4), method], ['0.0945', '0.9055', 'Wilson; assumes independent trials']);
+  assert.deepEqual([wilson95(3, 3).upper, wilson95(0, 3).lower], [1, 0]);
+});
+
+test('a call that crosses a write sent on early waits the head start that write had, and nothing once the write is answered', async () => {
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  /** A proxy on a clock that records each wait, in front of a server whose create and search answer when the test says. */
+  const crossing = () => {
+    const sleeps: number[] = [], log: string[] = [], answer = new Map<string, () => void>();
+    const clock = { time: 0, now: () => clock.time, sleep: async (ms: number) => { sleeps.push(ms); clock.time += ms; } };
+    const upstream = {
+      callTool: ({ name }: { name: string }) => {
+        log.push(name);
+        const result = { content: [{ type: 'text', text: name }] };
+        return name === 'list' ? Promise.resolve(result) : new Promise(resolve => answer.set(name, () => resolve(result)));
+      },
+      // no answer, so the agent is not told about the held write before the next call arrives
+      ping: () => new Promise(() => undefined),
+    };
+    const proxy = createFaultProxy({ upstream: upstream as never, lab: createLab({ clock }),
+      faults: [{ tool: 'create', kind: 'timeout-after-commit' }, { tool: 'search', kind: 'stale-read' }] });
+    return { proxy, clock, sleeps, log, answer: (name: string) => answer.get(name)!() };
+  };
+
+  const { proxy, clock, sleeps, log, answer } = crossing();
+  const created = proxy.callTool('create');
+  await turn();
+  // held 100 into the session, with a read from before it still out
+  void proxy.callTool('search');
+  await turn();
+  clock.time += 30;
+  const first = proxy.callTool('list');
+  await turn();
+  assert.deepEqual([log, sleeps], [['search'], [100]]);
+  // the write goes once the read is back, 50 after it was made. the call that sent it on came 30 after, and keeps that gap
+  clock.time += 20;
+  answer('search');
+  await first;
+  assert.deepEqual([log, sleeps], [['search', 'create', 'list'], [100, 30]]);
+  // a call long after waits no more than the write was late by
+  clock.time = 5000;
+  await proxy.callTool('list');
+  assert.deepEqual(sleeps, [100, 30, 50]);
+  // and once the write is answered, nothing
+  answer('create');
+  await created;
+  await proxy.callTool('list');
+  assert.deepEqual([log, sleeps], [['search', 'create', 'list', 'list', 'list'], [100, 30, 50]]);
+
+  // a call made in the same instant as the write is no time behind it, and is not made to wait
+  const instant = crossing();
+  void instant.proxy.callTool('create');
+  await turn();
+  await instant.proxy.callTool('list');
+  assert.deepEqual([instant.log, instant.sleeps], [['create', 'list'], [100]]);
 });
